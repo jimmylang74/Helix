@@ -95,22 +95,22 @@
     "webmail": {
       "type": "server",
       "enabled": true,
-      "url": "http://192.168.10.39:5555/api/mcp"
+      "url": "http://192.168.10.3:5555/api/mcp"
     },
     "gold_sge": {
       "type": "server",
       "enabled": true,
-      "url": "http://192.168.10.39:8001/mcp"
+      "url": "http://192.168.10.3:8001/mcp"
     },
     "exchange": {
       "type": "server",
       "enabled": true,
-      "url": "http://192.168.10.39:8002/mcp"
+      "url": "http://192.168.10.3:8002/mcp"
     },
     "flight_search": {
       "type": "server",
       "enabled": true,
-      "url": "http://127.0.0.1:8003/mcp"
+      "url": "http://192.168.10.3:8003/mcp"
     },
     "weather": {
       "type": "server",
@@ -133,11 +133,11 @@
     "A-Share": {
       "type": "server",
       "enabled": true,
-      "url": "http://192.168.10.39:8005/mcp"
+      "url": "http://192.168.10.3:8005/mcp"
     },
     "websearch": {
       "type": "local",
-      "enabled": true,
+      "enabled": false,
       "command": "python3",
       "args": [
         "mcp/websearch/websearch_mcp.py"

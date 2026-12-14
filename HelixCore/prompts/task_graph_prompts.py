@@ -56,14 +56,18 @@ COMMON_JSON_CONTRACT = """\
 1. 只输出一个 JSON 对象，不要包含 markdown 代码块标记（```、```json）、注释或任何其他文字
 2. 字符串字段内禁止真实换行：多行内容必须使用转义符 \\n 连接，例如 "第一行\\n第二行"
 3. 字符串字段内禁止真实制表符（\\t），同理使用转义符
-4. 布尔值使用 true/false，不要写成 True/False 或带引号的字符串
+4. 字符串值内禁止出现未转义的双引号（"）：如需引用工具调用、JSON、代码或原文，双引号必须写成 \\"，否则整个 JSON 解析失败
+5. 布尔值使用 true/false，不要写成 True/False 或带引号的字符串
 
-正确示例（字符串内多行用 \\n 转义，整个 JSON 保持单行字符串）：
-{"response": "第一行\\n第二行"}
+正确示例（字符串内多行用 \\n 转义，引用 JSON 时用 \\" 转义双引号）：
+{"reason": "已调用 query_stock_price({\\"stock\\": \\"600282\\"})", "response": "第一行\\n第二行"}
 
-错误示例（字符串内真实换行，会导致整个 JSON 解析失败）：
+错误示例 1（字符串内真实换行，会导致整个 JSON 解析失败）：
 {"response": "第一行
 第二行"}
+
+错误示例 2（字符串内裸双引号，会导致整个 JSON 解析失败）：
+{"reason": "已调用 query_stock_price({"stock": "600282"})"}
 """
 
 # ═══════════════════════════════════════════════════════════════════
@@ -290,6 +294,7 @@ SYSTEM_PROMPT_NODE_GENERIC = """# Generic Node Execution Agent
 3. 分析工具返回的结果
 4. 当节点目标完成时，标记 node_complete=true
 5. 如果此路不通，可以更新任务图切换到其他路径
+6. 只输出一个合法 JSON 对象：禁止 markdown 代码块；字符串内的双引号必须转义为 \\"
 
 ## 工具使用规范
 - 涉及文件读写、代码执行等一般性任务时，使用对应的文件/Shell 工具
@@ -307,6 +312,7 @@ SYSTEM_PROMPT_NODE_DEFAULT = """# AI Agent Node Execution
 
 根据节点描述使用合适的工具完成任务。
 一次可以返回多个工具调用，系统会批量执行。
+只输出一个合法 JSON 对象：禁止 markdown 代码块；字符串内的双引号必须转义为 \\"。
 
 {available_tools}
 
@@ -384,7 +390,7 @@ USER_PROMPT_NODE_EXECUTION = """# Node Execution
 ```
 
 ### 字段说明
-- `reason`: 你的分析思考过程
+- `reason`: 你的分析思考过程（字符串内引用 JSON/代码时，双引号必须转义为 `\"`）
 - `response`: 节点的完成总结（当 node_complete=true 时，**必须为非空字符串**）
 - `node_complete`: 当前节点是否已完成
   - true: 节点完成，不再需要工具调用
@@ -489,8 +495,9 @@ SYSTEM_PROMPTS_NODE = {
 
 # 节点执行阶段 tools 段的标题（get_node_system_prompt 注入 {available_tools}
 # 时使用）；规划阶段使用 format_tools_section 的默认标题 "## Available Tools"。
+# 注意与 JSON 响应格式中的 "tools" 字段保持一致，不要写成 tool_calls。
 NODE_TOOLS_HEADING = (
-    "Available tools (respond with JSON that includes tool_calls if needed):"
+    'Available tools (call them via the JSON "tools" field if needed):'
 )
 
 

@@ -56,6 +56,258 @@ _WRITE_FILE_PATH_RE = re.compile(
     rf"^{re.escape(_WRITE_FILE_OK_PREFIX)}(.+?) \(\d+ bytes\)$"
 )
 
+# ═══════════════════════════════════════════════════════════════════
+# 节点 LLM 响应解析
+# ═══════════════════════════════════════════════════════════════════
+#
+# 节点协议字段：缺少全部控制字段（node_complete / tools / need_update_node）
+# 的解析结果不能视为成功，否则 json_repair 在裸双引号处截断出的残缺 dict
+# 会被误认为“正常响应但没有完成标记”。
+
+_NODE_PROTOCOL_CONTROL_KEYS = ("node_complete", "tools", "need_update_node")
+_NODE_PROTOCOL_KEYS = (
+    "reason",
+    "response",
+    "node_complete",
+    "tools",
+    "need_update_node",
+    "task_graph_nodes",
+)
+_PARSE_ERROR_KEY = "__parse_error__"
+_PARSE_ERROR_RAW_KEY = "__raw_response__"
+# 单次节点执行内允许的 JSON 解析失败重试次数（避免坏输出直接判死）
+_MAX_JSON_PARSE_RETRIES = 1
+
+
+def _strip_markdown_fences(text: str) -> str:
+    """去掉整体包裹的 ```json 围栏，并截取最外层 {...}。
+
+    只处理位于文本开头的围栏，避免误把字符串内容里的代码块当成外层包裹。
+    """
+    text = (text or "").strip()
+    if text.startswith("```"):
+        newline = text.find("\n")
+        if newline != -1:
+            text = text[newline + 1:].strip()
+        stripped = text.rstrip()
+        if stripped.endswith("```"):
+            text = stripped[:-3].strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start != -1 and end > start:
+        text = text[start:end + 1]
+    return text
+
+
+def _skip_json_ws(text: str, idx: int) -> int:
+    n = len(text)
+    while idx < n and text[idx] in " \t\r\n":
+        idx += 1
+    return idx
+
+
+def _parse_simple_json_key(text: str, idx: int):
+    """读取 `"key":` 片段，返回 (key, value_start)；不是键时返回 (None, idx)。"""
+    if idx >= len(text) or text[idx] != '"':
+        return None, idx
+    end = text.find('"', idx + 1)
+    if end == -1:
+        return None, idx
+    key = text[idx + 1:end]
+    colon = _skip_json_ws(text, end + 1)
+    if colon >= len(text) or text[colon] != ":":
+        return None, idx
+    return key, colon + 1
+
+
+def _string_value_ends_at(text: str, quote_idx: int) -> bool:
+    """判断引号是否为顶层字符串值的结束引号。
+
+    字符串内容可能内嵌 JSON/代码，其中的 `"`、`}`、`,` 会干扰判断，因此：
+    - 引号后直接是 `}`：仅当该 `}` 是全文最后一个非空字符时才视为结束；
+    - 引号后是 `,`：仅当后续是已知协议字段（或对象已结束）时才视为结束。
+    """
+    n = len(text)
+    nxt = _skip_json_ws(text, quote_idx + 1)
+    if nxt >= n:
+        return True
+    if text[nxt] == "}":
+        return _skip_json_ws(text, nxt + 1) >= n
+    if text[nxt] == ",":
+        after = _skip_json_ws(text, nxt + 1)
+        if after >= n:
+            return True
+        if text[after] == "}":
+            return _skip_json_ws(text, after + 1) >= n
+        key, _ = _parse_simple_json_key(text, after)
+        return key in _NODE_PROTOCOL_KEYS
+    return False
+
+
+def _find_tolerant_string_end(text: str, start: int) -> int:
+    """从 start（开引号）扫描到顶层字符串值的结束引号；失败返回 -1。"""
+    n = len(text)
+    i = start + 1
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            i += 2
+            continue
+        if c == '"' and _string_value_ends_at(text, i):
+            return i
+        i += 1
+    return -1
+
+
+def _decode_json_string_value(raw: str) -> str:
+    """反解字符串值：容忍未转义的内部双引号与真实换行/制表符。"""
+    escaped = []
+    i = 0
+    n = len(raw)
+    while i < n:
+        c = raw[i]
+        if c == "\\" and i + 1 < n:
+            escaped.append(raw[i:i + 2])
+            i += 2
+            continue
+        if c == '"':
+            escaped.append('\\"')
+        elif c == "\n":
+            escaped.append("\\n")
+        elif c == "\r":
+            escaped.append("\\r")
+        elif c == "\t":
+            escaped.append("\\t")
+        else:
+            escaped.append(c)
+        i += 1
+    try:
+        return json.loads('"' + "".join(escaped) + '"')
+    except json.JSONDecodeError:
+        # 宁可保留原文，也不要丢掉整个节点的完成信号
+        return raw
+
+
+def _decode_json_non_string_value(text: str, idx: int):
+    """解析非字符串值，返回 (value, next_idx)；失败返回 (None, idx)。"""
+    try:
+        value, end = json.JSONDecoder().raw_decode(text, idx)
+        return value, end
+    except (json.JSONDecodeError, ValueError):
+        pass
+    # 该值本身可能也坏了：截到下一个顶层协议字段，再交给 json_repair。
+    pattern = (
+        r',\s*"(?:'
+        + "|".join(re.escape(k) for k in _NODE_PROTOCOL_KEYS)
+        + r')"\s*:'
+    )
+    match = re.search(pattern, text[idx:])
+    if match:
+        end = idx + match.start()
+    else:
+        end = text.rfind("}")
+        if end <= idx:
+            return None, idx
+    chunk = text[idx:end].strip().rstrip(",").strip()
+    if not chunk:
+        return None, idx
+    try:
+        import json_repair
+        return json_repair.loads(chunk), end
+    except Exception:
+        return None, idx
+
+
+def _parse_tolerant_json_object(text: str) -> Optional[Dict[str, Any]]:
+    """按顶层字段解析 JSON 对象，允许 reason/response 内出现裸双引号。"""
+    text = _strip_markdown_fences(text)
+    n = len(text)
+    i = _skip_json_ws(text, 0)
+    if i >= n or text[i] != "{":
+        return None
+    i += 1
+    result: Dict[str, Any] = {}
+    while True:
+        i = _skip_json_ws(text, i)
+        if i >= n:
+            return None
+        if text[i] == "}":
+            return result
+        if text[i] == ",":
+            i += 1
+            continue
+        key, i = _parse_simple_json_key(text, i)
+        if key is None:
+            return None
+        i = _skip_json_ws(text, i)
+        if i >= n:
+            return None
+        if text[i] == '"':
+            end = _find_tolerant_string_end(text, i)
+            if end < 0:
+                return None
+            result[key] = _decode_json_string_value(text[i + 1:end])
+            i = end + 1
+        else:
+            value, next_idx = _decode_json_non_string_value(text, i)
+            if next_idx == i:
+                return None
+            result[key] = value
+            i = next_idx
+
+
+def _has_node_protocol_keys(parsed: Any) -> bool:
+    return isinstance(parsed, dict) and any(
+        key in parsed for key in _NODE_PROTOCOL_CONTROL_KEYS
+    )
+
+
+def _try_strict_json_object(text: str) -> Optional[Dict[str, Any]]:
+    try:
+        parsed = json.loads(text)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def _try_repaired_json_object(text: str) -> Optional[Dict[str, Any]]:
+    try:
+        import json_repair
+    except ImportError:
+        return None
+    try:
+        parsed = json_repair.loads(text)
+    except Exception:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def parse_node_llm_response(content: str) -> Dict[str, Any]:
+    """解析节点执行阶段的 LLM 响应。
+
+    顺序：严格 JSON → json_repair → 顶层字段容错解析。
+    json_repair 可能把「字符串内裸双引号」截断成残缺 dict（只剩 reason/date），
+    因此只有包含节点协议控制字段的结果才会被采纳。
+    """
+    text = (content or "").strip()
+    if not text:
+        return {}
+    cleaned = _strip_markdown_fences(text)
+
+    parsed = _try_strict_json_object(cleaned)
+    if _has_node_protocol_keys(parsed):
+        return parsed
+
+    parsed = _try_repaired_json_object(cleaned)
+    if _has_node_protocol_keys(parsed):
+        return parsed
+
+    parsed = _parse_tolerant_json_object(cleaned)
+    if _has_node_protocol_keys(parsed):
+        return parsed
+
+    return {_PARSE_ERROR_KEY: True, _PARSE_ERROR_RAW_KEY: content}
+
 
 class AgentOrchestrator:
     """Three-phase orchestrator with DAG task graph."""
@@ -531,6 +783,7 @@ class AgentOrchestrator:
             )
 
         iteration = 0
+        parse_retry_count = 0
         while True:
             iteration += 1
             if self.is_cancelled(state):
@@ -609,8 +862,39 @@ class AgentOrchestrator:
                     })
                 continue
 
+            # JSON 解析失败：先重试一次（附带纠错提示），仍失败才判定节点失败
+            if response_data.get(_PARSE_ERROR_KEY):
+                raw = response_data.get(_PARSE_ERROR_RAW_KEY, "")
+                if parse_retry_count < _MAX_JSON_PARSE_RETRIES:
+                    parse_retry_count += 1
+                    self._log.warning(
+                        f"Node {node.id} iter {iteration}: invalid JSON response "
+                        f"(len={len(raw)}), retrying "
+                        f"({parse_retry_count}/{_MAX_JSON_PARSE_RETRIES})"
+                    )
+                    node.node_conversation_history.append({
+                        "role": "user",
+                        "content": (
+                            "上一条回复不是合法 JSON，系统无法解析。"
+                            "请严格按 JSON 输出契约重新返回一个 JSON 对象："
+                            "不要使用 markdown 代码块；字符串内引用 JSON/代码时，"
+                            "双引号必须转义为 \\\"。"
+                        ),
+                    })
+                    continue
+                err = "LLM response is not valid JSON (parse failed)"
+                self._log.error(f"Node {node.id} iter {iteration}: {err}")
+                graph.set_node_failed(node.id, err)
+                break
+
             # 通过 JSON 协议工具调用
             json_tools = response_data.get("tools", [])
+            if not isinstance(json_tools, list):
+                self._log.error(
+                    f"Node {node.id}: `tools` is {type(json_tools).__name__}, "
+                    "expected list — ignored"
+                )
+                json_tools = []
             if json_tools:
                 # 批量执行所有工具
                 for tc in json_tools:
@@ -911,28 +1195,14 @@ class AgentOrchestrator:
         return True
 
     def _parse_llm_response(self, content: str) -> Dict[str, Any]:
-        import json_repair
-
-        # 1. 严格解析
-        try:
-            parsed = json.loads(content)
-            if isinstance(parsed, dict):
-                return parsed
-        except json.JSONDecodeError:
-            pass
-
-        # 2. json-repair 兜底
-        try:
-            parsed = json_repair.loads(content)
-            if isinstance(parsed, dict):
-                return parsed
-        except Exception:
-            pass
-
-        self._log.orchestrate(
-            f"_parse_llm_response: FALLBACK, content_len={len(content)}"
-        )
-        return {"response": content}
+        parsed = parse_node_llm_response(content)
+        if parsed.get(_PARSE_ERROR_KEY):
+            raw = parsed.get(_PARSE_ERROR_RAW_KEY, "")
+            self._log.error(
+                f"_parse_llm_response: invalid JSON (len={len(raw)}), "
+                f"preview={raw[:200]!r}"
+            )
+        return parsed
 
     def _merge_generated_files(self, state: AgentState, paths: List[str]) -> None:
         """Merge candidate file paths into state["generated_files"].

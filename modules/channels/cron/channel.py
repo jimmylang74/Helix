@@ -8,9 +8,10 @@ CronChannel — Helix 定时任务通道。
            满足"Helix 启动即拉起定时任务"）。调度器是纯事件生产者：
            到期任务封装为 TimerEvent 投递 EventBus，经 EventBroker 路由
            回本通道 handle_event() 执行 —— 触发与执行解耦
-- handle_event(TimerEvent): EventBroker 分发落点 —— 为每个到期任务起
-          独立 worker 线程执行（system→子进程 / agent→本通道私有编排器），
-          结果落 db/cron.db 并按 output_channels 推送
+- handle_event(TimerEvent): EventBroker 分发落点 —— 将到期任务入队，
+          由固定数量的 worker 按全局并发上限串行/限并发执行
+          （system→子进程 / agent→本通道私有编排器），结果落 db/cron.db
+          并按 output_channels 推送。支持同任务防重入与队列化，避免重叠。
 - stop()/is_running: 透传调度器状态，使 ChannelManager.stop_all 生效
 - send():  无推送出口 —— 任务结果统一落 db/cron.db，前端定时任务页查看
 - ask_user/get_context/clear_context: 本通道装配时不注册三件套工具
@@ -18,11 +19,12 @@ CronChannel — Helix 定时任务通道。
   正常情况下不会被触达；保留兜底返回提示文本。
 """
 
+import queue
 import subprocess
 import threading
 import uuid
 from datetime import datetime
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from modules.channels.base import ChannelAdapter, ChannelMessage, ChannelStatus
 from modules.channels.cron import store
@@ -63,6 +65,14 @@ class CronChannel(ChannelAdapter):
 
     CHANNEL_TYPE = "cron"
 
+    def __init__(self) -> None:
+        self._queue: "queue.Queue[Optional[Dict[str, Any]]]" = queue.Queue()
+        self._workers: List[threading.Thread] = []
+        self._worker_lock = threading.Lock()
+        self._running_lock = threading.Lock()
+        self._running_ids: set[str] = set()
+        self._workers_stop = threading.Event()
+
     # ── Lifecycle ──────────────────────────────────────────────────────
 
     @property
@@ -74,13 +84,54 @@ class CronChannel(ChannelAdapter):
         """跟随调度器状态（started 即 running）。"""
         return get_scheduler().is_started
 
+    def _max_concurrent_runs(self) -> int:
+        """全局并发上限（默认 1：串行，避免 agent 任务重叠争抢 LLM/MCP）。"""
+        try:
+            value = int(ConfigManager().get("cron.max_concurrent_runs", 1))
+        except Exception:
+            value = 1
+        return max(1, value)
+
+    def _ensure_workers(self) -> None:
+        desired = self._max_concurrent_runs()
+        with self._worker_lock:
+            # 清理已退出 worker（便于配置调整后补齐）
+            self._workers = [w for w in self._workers if w.is_alive()]
+            for i in range(len(self._workers), desired):
+                worker = threading.Thread(
+                    target=self._worker_loop,
+                    args=(i,),
+                    daemon=True,
+                    name=f"cron-worker-{i}",
+                )
+                self._workers.append(worker)
+                worker.start()
+            if self._workers:
+                log_info(f"[cron] Worker pool ready (workers={len(self._workers)}, max_concurrent={desired})")
+
     def start(self) -> None:
-        """启动调度线程（幂等；重复调用等价于 no-op）。"""
+        """启动调度线程与执行 worker（幂等；重复调用等价于 no-op）。"""
+        self._workers_stop.clear()
+        self._ensure_workers()
         get_scheduler().start()
 
     def stop(self) -> None:
-        """停止调度线程（幂等）。"""
+        """停止调度线程并停止 worker（幂等）。不强杀正在执行的任务。"""
         get_scheduler().stop()
+        self._workers_stop.set()
+        with self._worker_lock:
+            workers = list(self._workers)
+        # 放入哨兵唤醒阻塞在队列上的 worker
+        for _ in workers:
+            try:
+                self._queue.put_nowait(None)
+            except Exception:
+                pass
+        for worker in workers:
+            if worker.is_alive():
+                worker.join(timeout=2)
+        with self._worker_lock:
+            self._workers = [w for w in self._workers if w.is_alive()]
 
     def restore_session(self) -> bool:
         """无持久会话；实际启动由组合根显式调用 start() 完成。"""
@@ -129,17 +180,64 @@ class CronChannel(ChannelAdapter):
     # ── 外部事件处理器（EventBroker 路由落点）─────────────────────────
 
     def handle_event(self, event: EventBase) -> None:
-        """EventBroker 分发入口：为每个 TimerEvent 起独立 worker 线程执行。"""
+        """EventBroker 分发入口：将 TimerEvent 对应任务入队，由 worker 池执行。"""
         task = event.get("task") or {}
         if not task:
             log_error("[cron] TimerEvent 缺少 task — 丢弃")
             return
-        threading.Thread(
-            target=self._run_task,
-            args=(task,),
-            daemon=True,
-            name=f"cron-{task.get('id', 'unknown')}",
-        ).start()
+        task_id = str(task.get("id") or "")
+        # 同任务防重入：已在执行中则跳过（避免慢任务重叠）
+        if task_id:
+            with self._running_lock:
+                if task_id in self._running_ids:
+                    log_warning(
+                        f"[cron] Skip '{task.get('title', task_id)}' ({task_id}) — previous run still in progress"
+                    )
+                    return
+        self._ensure_workers()
+        self._queue.put(task)
+        log_info(
+            f"[cron] Queued '{task.get('title', task_id)}' ({task_id}, queue_size={self._queue.qsize()})"
+        )
+
+    def _worker_loop(self, worker_index: int) -> None:
+        while not self._workers_stop.is_set():
+            try:
+                task = self._queue.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            if task is None:
+                # 哨兵：用于 stop() 唤醒；若未 stop 则忽略
+                if self._workers_stop.is_set():
+                    break
+                continue
+            task_id = str(task.get("id") or "")
+            claimed = False
+            if task_id:
+                with self._running_lock:
+                    if task_id in self._running_ids:
+                        log_warning(
+                            f"[cron] Skip '{task.get('title', task_id)}' ({task_id}) in worker — already running"
+                        )
+                        self._queue.task_done()
+                        continue
+                    self._running_ids.add(task_id)
+                    claimed = True
+            try:
+                log_info(
+                    f"[cron] Worker-{worker_index} executing '{task.get('title', task_id)}' ({task_id})"
+                )
+                self._run_task(task)
+            except Exception as e:
+                log_error(f"[cron] Worker-{worker_index} task {task_id} unexpected error: {e}")
+            finally:
+                if claimed:
+                    with self._running_lock:
+                        self._running_ids.discard(task_id)
+                try:
+                    self._queue.task_done()
+                except Exception:
+                    pass
 
     # ── 任务执行（由调度器触发事件迁移至此）───────────────────────────
 

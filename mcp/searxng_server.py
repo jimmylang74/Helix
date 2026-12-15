@@ -20,6 +20,9 @@ import requests
 # Configuration from environment
 SEARXNG_BASE_URL = os.environ.get("SEARXNG_BASE_URL", "http://localhost:8888").rstrip("/")
 SEARXNG_MAX_RESULTS = int(os.environ.get("SEARXNG_MAX_RESULTS", "10"))
+# Language follows service setting (ConfigManager server.language) when injected;
+# falls back to zh-CN for backward compatibility.
+SEARXNG_LANGUAGE = os.environ.get("SEARXNG_LANGUAGE") or os.environ.get("HELIX_LANGUAGE") or "zh-CN"
 
 # MCP Protocol version
 MCP_VERSION = "2024-11-05"
@@ -52,7 +55,11 @@ def handle_list_tools(req_id: int) -> dict[str, Any]:
             "tools": [
                 {
                     "name": "web_search",
-                    "description": "Search the web using SearXNG. Returns a list of search results with titles, URLs, and content snippets.",
+                    "description": (
+                        "Search the web using SearXNG. Returns a list of search results with titles, URLs, and content snippets. "
+                        "For news/current events/hot topics/daily briefings, set categories='news' for much better relevance; "
+                        "use categories='general' (default) for normal webpages, docs, official sites, or stock/index quote pages."
+                    ),
                     "inputSchema": {
                         "type": "object",
                         "properties": {
@@ -64,6 +71,15 @@ def handle_list_tools(req_id: int) -> dict[str, Any]:
                                 "type": "integer",
                                 "description": "Maximum number of results (default: 10)",
                                 "default": 10
+                            },
+                            "categories": {
+                                "type": "string",
+                                "description": (
+                                    "SearXNG category. Use 'news' for news/current affairs/hot topics; "
+                                    "'general' for regular web pages. Other common values: it, science, social media. "
+                                    "Default: general."
+                                ),
+                                "default": "general"
                             }
                         },
                         "required": ["query"]
@@ -82,8 +98,9 @@ def handle_call_tool(req_id: int, params: dict[str, Any]) -> dict[str, Any]:
     if name == "web_search":
         query = arguments.get("query", "")
         max_results = arguments.get("max_results", SEARXNG_MAX_RESULTS)
+        categories = arguments.get("categories", "general")
         try:
-            results = _search_searxng(query, max_results)
+            results = _search_searxng(query, max_results, categories=categories)
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -116,16 +133,17 @@ def handle_call_tool(req_id: int, params: dict[str, Any]) -> dict[str, Any]:
         }
 
 
-def _search_searxng(query: str, max_results: int) -> list[dict[str, str]]:
+def _search_searxng(query: str, max_results: int, categories: str = "general") -> list[dict[str, str]]:
     """Execute search via SearXNG API."""
+    categories = str(categories or "general").strip() or "general"
     try:
         resp = requests.post(
             f"{SEARXNG_BASE_URL}/search",
             data={
                 "q": query,
                 "format": "json",
-                "language": "zh-CN",
-                "categories": "general",
+                "language": SEARXNG_LANGUAGE,
+                "categories": categories,
                 "pageno": 1,
             },
             timeout=15,

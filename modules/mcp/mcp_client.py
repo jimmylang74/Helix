@@ -578,6 +578,15 @@ class MCPClient:
         # Build environment
         proc_env = os.environ.copy()
         proc_env["MCP_SERVER_NAME"] = self.name
+        # Inject service language so MCP servers can follow "服务设置" language.
+        if "HELIX_LANGUAGE" not in proc_env and "SEARXNG_LANGUAGE" not in env_vars:
+            try:
+                from modules.config.config_manager import ConfigManager
+                lang = ConfigManager().get("server.language")
+                if lang:
+                    proc_env["HELIX_LANGUAGE"] = str(lang)
+            except Exception:
+                pass
         for k, v in env_vars.items():
             proc_env[k] = str(v)
 

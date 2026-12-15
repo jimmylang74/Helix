@@ -66,6 +66,7 @@ class CronChannel(ChannelAdapter):
     CHANNEL_TYPE = "cron"
 
     def __init__(self) -> None:
+        super().__init__()
         self._queue: "queue.Queue[Optional[Dict[str, Any]]]" = queue.Queue()
         self._workers: List[threading.Thread] = []
         self._worker_lock = threading.Lock()

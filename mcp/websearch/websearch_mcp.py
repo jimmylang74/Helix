@@ -17,9 +17,10 @@ relayed back. Tool surface (e.g. `web_search_exa`) is defined entirely by the
 provider, so the extraction stays faithful to the plugin.
 
 Reads configuration from environment variables:
-  WEBSEARCH_PROVIDER - "exa" (default) or "tavily"
-  EXA_API_KEY        - Optional Exa API key (anonymous tier works without it)
-  TAVILY_API_KEY     - Required when provider=tavily
+  WEBSEARCH_PROVIDER          - primary provider: "exa" (default) or "tavily"
+  WEBSEARCH_FALLBACK_PROVIDER - optional fallback provider when primary quota/rate limit is hit
+  EXA_API_KEY                 - Optional Exa API key (anonymous tier works without it)
+  TAVILY_API_KEY              - Required when provider/fallback is tavily
 """
 
 import json
@@ -30,7 +31,8 @@ from typing import Any
 import requests
 
 # Configuration from environment
-WEBSEARCH_PROVIDER_ENV = os.environ.get("WEBSEARCH_PROVIDER", "exa").lower()
+WEBSEARCH_PROVIDER_ENV = os.environ.get("WEBSEARCH_PROVIDER", "exa").lower().strip()
+WEBSEARCH_FALLBACK_PROVIDER_ENV = os.environ.get("WEBSEARCH_FALLBACK_PROVIDER", "").lower().strip()
 EXA_API_KEY = os.environ.get("EXA_API_KEY", "").strip()
 TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "").strip()
 
@@ -50,7 +52,7 @@ INIT_TIMEOUT = 15
 CALL_TIMEOUT = 60
 
 _session: requests.Session | None = None
-_remote_session_id: str | None = None
+_provider_state: dict[str, dict[str, Any]] = {}
 
 
 def _log(message: str) -> None:
@@ -64,6 +66,16 @@ def _get_session() -> requests.Session:
     if _session is None:
         _session = requests.Session()
     return _session
+
+
+def _state(provider: str) -> dict[str, Any]:
+    if provider not in _provider_state:
+        _provider_state[provider] = {
+            "session_id": None,
+            "exhausted": False,
+            "initialized": False,
+        }
+    return _provider_state[provider]
 
 
 def _parse_sse(body: str) -> list[dict[str, Any]]:
@@ -103,32 +115,190 @@ def _parse_sse(body: str) -> list[dict[str, Any]]:
     return messages
 
 
-def _forward_remote(message: dict[str, Any], timeout: float) -> list[dict[str, Any]]:
-    """Forward one JSON-RPC message to the provider endpoint, return responses."""
-    global _remote_session_id
-    provider = provider_name()
-    url = REMOTE_URLS[provider]
+def _normalize_provider(name: str) -> str:
+    name = (name or "").lower().strip()
+    if name in REMOTE_URLS:
+        return name
+    if name:
+        _log(f"[websearch] unknown WEBSEARCH_PROVIDER '{name}' (expected exa|tavily); defaulting to exa")
+    return "exa"
+
+
+def provider_name() -> str:
+    """Primary provider from env."""
+    return _normalize_provider(WEBSEARCH_PROVIDER_ENV)
+
+
+def fallback_provider_name() -> str:
+    """Optional fallback provider from env."""
+    name = (WEBSEARCH_FALLBACK_PROVIDER_ENV or "").lower().strip()
+    if not name:
+        return ""
+    name = _normalize_provider(name)
+    primary = provider_name()
+    if name == primary:
+        return ""
+    if name == "tavily" and not TAVILY_API_KEY:
+        _log("[websearch] fallback provider tavily configured but TAVILY_API_KEY is missing")
+    return name
+
+
+def _provider_headers(provider: str) -> dict[str, str]:
     headers = dict(HTTP_HEADERS)
-    if _remote_session_id:
-        headers["Mcp-Session-Id"] = _remote_session_id
+    sid = _state(provider).get("session_id")
+    if sid:
+        headers["Mcp-Session-Id"] = sid
     if provider == "exa" and EXA_API_KEY:
         headers["Authorization"] = f"Bearer {EXA_API_KEY}"
+    if provider == "tavily" and TAVILY_API_KEY:
+        # Tavily MCP requires auth; without it the endpoint returns 401.
+        headers["Authorization"] = f"Bearer {TAVILY_API_KEY}"
+    return headers
 
+
+def _is_quota_error(status_code: int, responses: list[dict[str, Any]], raw_text: str = "") -> bool:
+    if status_code in (402, 429):
+        return True
+    text_parts = [raw_text[:500].lower()]
+    for r in responses:
+        err = r.get("error") or {}
+        if isinstance(err, dict):
+            text_parts.append(str(err.get("message", "")).lower())
+            text_parts.append(str(err.get("data", "")).lower())
+        # Some servers return tool errors inside result content/isError
+        res = r.get("result") or {}
+        if isinstance(res, dict):
+            if res.get("isError") is True:
+                for item in (res.get("content") or []):
+                    if isinstance(item, dict):
+                        text_parts.append(str(item.get("text", "")).lower())
+    hay = "\n".join(text_parts)
+    markers = [
+        "quota", "rate limit", "ratelimit", "too many requests", "limit exceeded",
+        "usage limit", "monthly limit", "exceeded", "credits", "credit limit",
+        "insufficient", "plan limit", "billing", "payment required",
+    ]
+    if status_code in (401, 403):
+        # Only treat auth/forbidden as quota-exhaustion when message hints at limits.
+        return any(m in hay for m in markers)
+    return any(m in hay for m in markers)
+
+
+def _map_tool_call_for_provider(message: dict[str, Any], provider: str) -> dict[str, Any]:
+    """Map tool calls when falling back between providers with different tool names."""
+    if provider != "tavily":
+        return message
+    params = dict(message.get("params") or {})
+    name = params.get("name")
+    args = dict(params.get("arguments") or {})
+    if name == "web_search_exa":
+        params["name"] = "tavily_search"
+        # Map common Exa args to Tavily args.
+        if "numResults" in args and "max_results" not in args:
+            try:
+                args["max_results"] = int(args.pop("numResults"))
+            except Exception:
+                args.pop("numResults", None)
+        # Exa uses "query" same as Tavily; keep it.
+        params["arguments"] = args
+        mapped = dict(message)
+        mapped["params"] = params
+        _log("[websearch] mapped tool call web_search_exa -> tavily_search for fallback provider tavily")
+        return mapped
+    return message
+
+
+def _forward_remote_once(message: dict[str, Any], timeout: float, provider: str) -> tuple[int, list[dict[str, Any]], str]:
+    """Forward one JSON-RPC message to provider endpoint. Returns (status, responses, raw_text)."""
+    url = REMOTE_URLS[provider]
+    headers = _provider_headers(provider)
     resp = _get_session().post(url, json=message, headers=headers, timeout=timeout)
 
     if message.get("method") == "initialize":
-        _remote_session_id = resp.headers.get("Mcp-Session-Id") or _remote_session_id
+        sid = resp.headers.get("Mcp-Session-Id")
+        if sid:
+            _state(provider)["session_id"] = sid
+        if resp.status_code in (200, 201, 202):
+            _state(provider)["initialized"] = True
 
+    raw_text = resp.text or ""
     if resp.status_code not in (200, 201, 202):
-        return [{
+        return resp.status_code, [{
             "jsonrpc": "2.0",
             "id": message.get("id"),
             "error": {
                 "code": -32000,
-                "message": f"Provider MCP returned HTTP {resp.status_code}: {resp.text[:300]}",
+                "message": f"Provider MCP ({provider}) returned HTTP {resp.status_code}: {raw_text[:300]}",
             },
-        }]
-    return _parse_sse(resp.text)
+        }], raw_text
+    return resp.status_code, _parse_sse(raw_text), raw_text
+
+
+def _ensure_initialized(provider: str) -> None:
+    """Initialize fallback provider session lazily."""
+    st = _state(provider)
+    if st.get("initialized"):
+        return
+    init_msg = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": {"name": "helix-websearch-proxy", "version": "1.0"},
+        },
+    }
+    status, responses, raw = _forward_remote_once(init_msg, INIT_TIMEOUT, provider)
+    if status in (200, 201, 202):
+        st["initialized"] = True
+        # Send initialized notification (best effort)
+        try:
+            note = {"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}}
+            _forward_remote_once(note, INIT_TIMEOUT, provider)
+        except Exception:
+            pass
+        _log(f"[websearch] initialized fallback provider={provider}")
+    else:
+        _log(f"[websearch] failed to initialize fallback provider={provider} status={status} body={raw[:200]}")
+
+
+def _forward_remote(message: dict[str, Any], timeout: float) -> list[dict[str, Any]]:
+    """Forward message to primary provider, falling back on quota/rate-limit errors."""
+    primary = provider_name()
+    fallback = fallback_provider_name()
+    provider = primary
+
+    # If primary already known exhausted, go straight to fallback for tool calls.
+    if _state(primary).get("exhausted") and fallback and message.get("method") == "tools/call":
+        provider = fallback
+        _ensure_initialized(provider)
+        message = _map_tool_call_for_provider(message, provider)
+
+    status, responses, raw_text = _forward_remote_once(message, timeout, provider)
+
+    # Fallback on quota exhaustion for tool calls.
+    if (
+        message.get("method") == "tools/call"
+        and provider == primary
+        and fallback
+        and _is_quota_error(status, responses, raw_text)
+    ):
+        _state(primary)["exhausted"] = True
+        _log(f"[websearch] primary provider={primary} quota/limit reached; falling back to {fallback}")
+        try:
+            _ensure_initialized(fallback)
+            mapped = _map_tool_call_for_provider(message, fallback)
+            status2, responses2, raw2 = _forward_remote_once(mapped, timeout, fallback)
+            if status2 in (200, 201, 202) and not _is_quota_error(status2, responses2, raw2):
+                return responses2
+            # If fallback also fails, return fallback error (more actionable than primary quota error).
+            return responses2
+        except Exception as e:
+            _log(f"[websearch] fallback provider={fallback} failed: {e}")
+            return responses
+
+    return responses
 
 
 def process_message(msg: dict[str, Any]) -> list[dict[str, Any]]:
@@ -158,24 +328,17 @@ def process_message(msg: dict[str, Any]) -> list[dict[str, Any]]:
     return [r for r in responses if "id" in r]
 
 
-def provider_name() -> str:
-    """Normalized provider from env, falling back to 'exa' for unknown values."""
-    name = WEBSEARCH_PROVIDER_ENV
-    if name not in REMOTE_URLS:
-        _log(f"[websearch] unknown WEBSEARCH_PROVIDER '{name}' "
-             f"(expected exa|tavily); defaulting to exa")
-        return "exa"
-    return name
-
-
 def main() -> None:
     """Main loop: read JSON-RPC from stdin, write responses to stdout."""
-    provider = provider_name()
-    if provider == "tavily" and not TAVILY_API_KEY:
+    primary = provider_name()
+    fallback = fallback_provider_name()
+    if primary == "tavily" and not TAVILY_API_KEY:
         _log("[websearch] TAVILY_API_KEY is required for provider=tavily; "
              "tool calls will fail until it is set")
+    if primary == "exa" and not EXA_API_KEY:
+        _log("[websearch] EXA_API_KEY not set; Exa anonymous tier may be used (limited)")
 
-    _log(f"[websearch] provider={provider} endpoint={REMOTE_URLS[provider]}")
+    _log(f"[websearch] primary={primary} endpoint={REMOTE_URLS[primary]} fallback={fallback or '(none)'}")
 
     for line in sys.stdin:
         line = line.strip()

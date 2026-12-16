@@ -56,16 +56,19 @@ def handle_list_tools(req_id: int) -> dict[str, Any]:
                 {
                     "name": "web_search",
                     "description": (
-                        "Search the web using SearXNG. Returns a list of search results with titles, URLs, and content snippets. "
-                        "For news/current events/hot topics/daily briefings, set categories='news' for much better relevance; "
-                        "use categories='general' (default) for normal webpages, docs, official sites, or stock/index quote pages."
+                        "Search the web using SearXNG. Returns a list of search results with titles, URLs, content snippets, "
+                        "publishedDate and source engine. "
+                        "For news/current events/hot topics/daily briefings: set categories='news' AND time_range='day' (or 'week'); "
+                        "use short topic keywords (do NOT stuff a specific calendar date like 2026-12-16 into the query, and do NOT over-pack many keywords). "
+                        "Use categories='general' for normal webpages/docs/official sites/quote pages. "
+                        "For international news prefer an English query with language='en'; for domestic Chinese news use language='zh-CN'."
                     ),
                     "inputSchema": {
                         "type": "object",
                         "properties": {
                             "query": {
                                 "type": "string",
-                                "description": "The search query string"
+                                "description": "Search query (short, focused keywords). Avoid embedding a literal calendar date; use time_range for recency."
                             },
                             "max_results": {
                                 "type": "integer",
@@ -74,12 +77,17 @@ def handle_list_tools(req_id: int) -> dict[str, Any]:
                             },
                             "categories": {
                                 "type": "string",
-                                "description": (
-                                    "SearXNG category. Use 'news' for news/current affairs/hot topics; "
-                                    "'general' for regular web pages. Other common values: it, science, social media. "
-                                    "Default: general."
-                                ),
+                                "description": "SearXNG category. 'news' for news/current affairs; 'general' for regular web pages. Default: general.",
                                 "default": "general"
+                            },
+                            "time_range": {
+                                "type": "string",
+                                "description": "Recency filter: 'day', 'week', 'month', 'year'. Strongly recommended for news (e.g. 'day'). Omit for no filter.",
+                                "enum": ["day", "week", "month", "year"]
+                            },
+                            "language": {
+                                "type": "string",
+                                "description": "Search language code (e.g. 'zh-CN', 'en', 'auto'). Default: server language/env."
                             }
                         },
                         "required": ["query"]
@@ -99,8 +107,13 @@ def handle_call_tool(req_id: int, params: dict[str, Any]) -> dict[str, Any]:
         query = arguments.get("query", "")
         max_results = arguments.get("max_results", SEARXNG_MAX_RESULTS)
         categories = arguments.get("categories", "general")
+        time_range = arguments.get("time_range")
+        language = arguments.get("language")
         try:
-            results = _search_searxng(query, max_results, categories=categories)
+            results = _search_searxng(
+                query, max_results, categories=categories,
+                time_range=time_range, language=language,
+            )
             return {
                 "jsonrpc": "2.0",
                 "id": req_id,
@@ -133,19 +146,27 @@ def handle_call_tool(req_id: int, params: dict[str, Any]) -> dict[str, Any]:
         }
 
 
-def _search_searxng(query: str, max_results: int, categories: str = "general") -> list[dict[str, str]]:
+def _search_searxng(query: str, max_results: int, categories: str = "general",
+                      time_range: str | None = None, language: str | None = None) -> list[dict[str, str]]:
     """Execute search via SearXNG API."""
     categories = str(categories or "general").strip() or "general"
+    lang = str(language or SEARXNG_LANGUAGE).strip() or SEARXNG_LANGUAGE
+    # SearXNG accepts day/month/year; also tolerate "week" -> "week" (supported by many instances).
+    valid_time_ranges = {"day", "week", "month", "year"}
+    tr = str(time_range).strip().lower() if time_range else ""
+    payload: dict[str, Any] = {
+        "q": query,
+        "format": "json",
+        "language": lang,
+        "categories": categories,
+        "pageno": 1,
+    }
+    if tr in valid_time_ranges:
+        payload["time_range"] = tr
     try:
         resp = requests.post(
             f"{SEARXNG_BASE_URL}/search",
-            data={
-                "q": query,
-                "format": "json",
-                "language": SEARXNG_LANGUAGE,
-                "categories": categories,
-                "pageno": 1,
-            },
+            data=payload,
             timeout=15,
             headers={"Accept": "application/json"}
         )
@@ -153,11 +174,22 @@ def _search_searxng(query: str, max_results: int, categories: str = "general") -
             data = resp.json()
             results = []
             for item in data.get("results", [])[:max_results]:
-                results.append({
+                entry: dict[str, str] = {
                     "title": item.get("title", ""),
                     "url": item.get("url", ""),
                     "content": item.get("content", ""),
-                })
+                }
+                # Surface recency/source metadata so the agent can judge freshness/relevance.
+                pub = item.get("publishedDate") or item.get("pubdate") or ""
+                if pub:
+                    entry["publishedDate"] = str(pub)
+                engine = item.get("engine") or ""
+                if engine:
+                    entry["engine"] = str(engine)
+                source = item.get("source") or ""
+                if source:
+                    entry["source"] = str(source)
+                results.append(entry)
             return results
         else:
             return [{

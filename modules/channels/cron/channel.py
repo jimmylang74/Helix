@@ -321,12 +321,37 @@ class CronChannel(ChannelAdapter):
             return "failed", "", f"命令超时（>{timeout}s）"
 
     def _run_agent(self, task: Dict[str, Any]):
-        """agent 任务：把任务描述交给本通道私有 orchestrator 执行。"""
+        """agent 任务：把任务描述交给本通道私有 orchestrator 执行（带超时保护）。"""
         runtime = self.runtime
         if runtime is None or runtime.orchestrator is None:
             return "failed", "", "Cron 通道运行时尚未装配，无法执行 agent 任务"
+        timeout = ConfigManager().get("cron.agent_timeout", 900)
+        try:
+            timeout = int(timeout)
+        except Exception:
+            timeout = 900
+        timeout = max(60, timeout)
+
         request_id = f"req_{uuid.uuid4().hex[:12]}"
-        result = runtime.orchestrator.process_request(task["description"], request_id)
+        result_box: Dict[str, Any] = {}
+        error_box: Dict[str, str] = {}
+
+        def _worker():
+            try:
+                result_box["result"] = runtime.orchestrator.process_request(task["description"], request_id)
+            except Exception as e:
+                error_box["error"] = f"{type(e).__name__}: {e}"
+
+        t = threading.Thread(target=_worker, daemon=True, name=f"cron-agent-{task.get('id','task')}")
+        t.start()
+        t.join(timeout=timeout)
+        if t.is_alive():
+            return "failed", "", f"agent 任务超时（>{timeout}s），已停止等待（后台线程可能仍在收尾）"
+
+        if "error" in error_box:
+            return "failed", "", error_box["error"]
+
+        result = result_box.get("result") or {}
         final = (result.get("final_result") or "").strip()
         err = result.get("error")
         if err:

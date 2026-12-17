@@ -26,6 +26,7 @@ Reads configuration from environment variables:
 import json
 import os
 import sys
+import time
 from typing import Any
 
 import requests
@@ -35,6 +36,9 @@ WEBSEARCH_PROVIDER_ENV = os.environ.get("WEBSEARCH_PROVIDER", "exa").lower().str
 WEBSEARCH_FALLBACK_PROVIDER_ENV = os.environ.get("WEBSEARCH_FALLBACK_PROVIDER", "").lower().strip()
 EXA_API_KEY = os.environ.get("EXA_API_KEY", "").strip()
 TAVILY_API_KEY = os.environ.get("TAVILY_API_KEY", "").strip()
+WEBSEARCH_LOG_FILE = os.environ.get("WEBSEARCH_LOG_FILE", "").strip() or os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "websearch_mcp.log"
+)
 
 # Remote provider endpoints (identical to the plugin's remote MCP config)
 REMOTE_URLS = {
@@ -55,10 +59,67 @@ _session: requests.Session | None = None
 _provider_state: dict[str, dict[str, Any]] = {}
 
 
+_log_file_error_reported = False
+
+
 def _log(message: str) -> None:
-    """Diagnostics to stderr (never pollute the MCP stdout channel)."""
-    sys.stderr.write(message + "\n")
+    """Diagnostics to stderr and a log file (never pollute the MCP stdout channel)."""
+    global _log_file_error_reported
+    ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
+    line = f"[{ts}] {message}"
+    sys.stderr.write(line + "\n")
     sys.stderr.flush()
+
+    log_path = WEBSEARCH_LOG_FILE
+    if not log_path:
+        return
+    try:
+        log_dir = os.path.dirname(log_path)
+        if log_dir:
+            os.makedirs(log_dir, exist_ok=True)
+        with open(log_path, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception as e:
+        if not _log_file_error_reported:
+            _log_file_error_reported = True
+            sys.stderr.write(f"[{ts}] [websearch] failed to write log file {log_path}: {e}\n")
+            sys.stderr.flush()
+
+
+def _shorten(value: Any, limit: int = 400) -> str:
+    try:
+        text = json.dumps(value, ensure_ascii=False)
+    except Exception:
+        text = str(value)
+    text = text.replace("\n", "\\n")
+    if len(text) > limit:
+        return text[:limit] + f"...(truncated,{len(text)} chars)"
+    return text
+
+
+def _summarize_responses(responses: list[dict[str, Any]]) -> str:
+    parts: list[str] = []
+    for r in responses[:3]:
+        if "error" in r:
+            err = r.get("error") or {}
+            if isinstance(err, dict):
+                parts.append(f"error={_shorten({'code': err.get('code'), 'message': err.get('message')}, 220)}")
+            else:
+                parts.append(f"error={_shorten(err, 220)}")
+            continue
+        if "result" in r:
+            res = r.get("result") or {}
+            if isinstance(res, dict):
+                keys = list(res.keys())[:6]
+                is_error = res.get("isError")
+                content = res.get("content")
+                content_count = len(content) if isinstance(content, list) else 0
+                parts.append(f"result_keys={keys} isError={is_error!r} content_items={content_count}")
+            else:
+                parts.append(f"result={_shorten(res, 220)}")
+            continue
+        parts.append(f"keys={list(r.keys())[:6]}")
+    return "; ".join(parts) if parts else "no-responses"
 
 
 def _get_session() -> requests.Session:
@@ -84,34 +145,62 @@ def _parse_sse(body: str) -> list[dict[str, Any]]:
     Handles both SSE framing (event: message / data: {...}) and servers that
     reply with plain JSON (Content-Type: application/json).
     """
-    body = body.strip()
-    if not body:
+    raw = body.strip()
+    if not raw:
         return []
-    if body.startswith("{"):
+    if raw.startswith("{"):
         try:
-            return [json.loads(body)]
+            return [json.loads(raw)]
         except json.JSONDecodeError:
-            return []
+            try:
+                return [json.loads(raw, strict=False)]
+            except Exception:
+                return []
+
+    def _append_payload(payload: str, messages: list[dict[str, Any]]) -> None:
+        payload = payload.strip()
+        if not payload or payload == "[DONE]":
+            return
+        try:
+            messages.append(json.loads(payload))
+            return
+        except Exception:
+            pass
+        try:
+            messages.append(json.loads(payload, strict=False))
+            _log(f"[websearch] parsed SSE payload with strict=False len={len(payload)}")
+            return
+        except Exception:
+            pass
+        _log(f"[websearch] skipped non-JSON SSE data: {_shorten(payload, 200)}")
+
     messages: list[dict[str, Any]] = []
     data_lines: list[str] = []
-    for line in body.splitlines():
+
+    for line in body.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
         if line.startswith("data:"):
-            data_lines.append(line[len("data:"):].strip())
-        elif line == "" and data_lines:
-            payload = "\n".join(data_lines).strip()
-            data_lines = []
-            if payload:
-                try:
-                    messages.append(json.loads(payload))
-                except json.JSONDecodeError:
-                    _log(f"[websearch] skipped non-JSON SSE data: {payload[:120]}")
+            data_lines.append(line[len("data:"):].lstrip())
+            continue
+
+        # Blank line separates SSE events.
+        if line == "":
+            if data_lines:
+                _append_payload("\n".join(data_lines), messages)
+                data_lines = []
+            continue
+
+        # Some MCP-over-HTTP providers may emit JSON payloads containing raw
+        # newlines inside string fields; SSE line-splitting then breaks the
+        # JSON into continuation lines. Re-attach such continuations to the
+        # current data payload instead of dropping the whole response.
+        if data_lines and not line.startswith(("event:", "id:", "retry:", ":")):
+            data_lines.append(line)
+            continue
+
+        # Ignore other SSE control/comment lines.
+
     if data_lines:  # trailing event without closing blank line
-        payload = "\n".join(data_lines).strip()
-        if payload:
-            try:
-                messages.append(json.loads(payload))
-            except json.JSONDecodeError:
-                _log(f"[websearch] skipped non-JSON SSE data: {payload[:120]}")
+        _append_payload("\n".join(data_lines), messages)
     return messages
 
 
@@ -212,7 +301,25 @@ def _forward_remote_once(message: dict[str, Any], timeout: float, provider: str)
     """Forward one JSON-RPC message to provider endpoint. Returns (status, responses, raw_text)."""
     url = REMOTE_URLS[provider]
     headers = _provider_headers(provider)
+    method = message.get("method")
+    tool_name = ""
+    args_preview = ""
+    if method == "tools/call":
+        params = message.get("params") or {}
+        tool_name = str(params.get("name") or "")
+        args_preview = _shorten(params.get("arguments") or {}, 300)
+        _log(
+            f"[websearch] call start provider={provider} tool={tool_name} id={message.get('id')} "
+            f"timeout={timeout}s args={args_preview}"
+        )
+    elif method == "initialize":
+        _log(f"[websearch] initialize start provider={provider} endpoint={url}")
+    elif method == "tools/list":
+        _log(f"[websearch] tools/list start provider={provider}")
+
+    t0 = time.time()
     resp = _get_session().post(url, json=message, headers=headers, timeout=timeout)
+    elapsed_ms = int((time.time() - t0) * 1000)
 
     if message.get("method") == "initialize":
         sid = resp.headers.get("Mcp-Session-Id")
@@ -223,6 +330,10 @@ def _forward_remote_once(message: dict[str, Any], timeout: float, provider: str)
 
     raw_text = resp.text or ""
     if resp.status_code not in (200, 201, 202):
+        _log(
+            f"[websearch] http error provider={provider} method={method} tool={tool_name or '-'} "
+            f"status={resp.status_code} elapsed_ms={elapsed_ms} body={_shorten(raw_text, 300)}"
+        )
         return resp.status_code, [{
             "jsonrpc": "2.0",
             "id": message.get("id"),
@@ -231,7 +342,34 @@ def _forward_remote_once(message: dict[str, Any], timeout: float, provider: str)
                 "message": f"Provider MCP ({provider}) returned HTTP {resp.status_code}: {raw_text[:300]}",
             },
         }], raw_text
-    return resp.status_code, _parse_sse(raw_text), raw_text
+
+    responses = _parse_sse(raw_text)
+    if method == "tools/call":
+        _log(
+            f"[websearch] call done provider={provider} tool={tool_name} id={message.get('id')} "
+            f"status={resp.status_code} elapsed_ms={elapsed_ms} responses={len(responses)} "
+            f"summary={_summarize_responses(responses)}"
+        )
+    elif method == "initialize":
+        _log(
+            f"[websearch] initialize done provider={provider} status={resp.status_code} "
+            f"elapsed_ms={elapsed_ms} session={'yes' if _state(provider).get('session_id') else 'no'}"
+        )
+    elif method == "tools/list":
+        tool_names: list[str] = []
+        for r in responses:
+            result = r.get("result") or {}
+            if isinstance(result, dict):
+                tools = result.get("tools") or []
+                if isinstance(tools, list):
+                    for t in tools:
+                        if isinstance(t, dict) and t.get("name"):
+                            tool_names.append(str(t["name"]))
+        _log(
+            f"[websearch] tools/list done provider={provider} status={resp.status_code} "
+            f"elapsed_ms={elapsed_ms} tools={tool_names[:10]}"
+        )
+    return resp.status_code, responses, raw_text
 
 
 def _ensure_initialized(provider: str) -> None:
@@ -304,6 +442,15 @@ def _forward_remote(message: dict[str, Any], timeout: float) -> list[dict[str, A
 def process_message(msg: dict[str, Any]) -> list[dict[str, Any]]:
     """Process a single JSON-RPC message from stdin, returning responses to write."""
     req_id = msg.get("id")
+    method = msg.get("method")
+    if method == "tools/call":
+        params = msg.get("params") or {}
+        _log(
+            f"[websearch] recv tools/call id={req_id} tool={params.get('name')} "
+            f"args={_shorten(params.get('arguments') or {}, 300)}"
+        )
+    elif method:
+        _log(f"[websearch] recv method={method} id={req_id}")
 
     # Use a shorter timeout for the handshake, a longer one for tool calls.
     timeout = CALL_TIMEOUT if msg.get("method") == "tools/call" else INIT_TIMEOUT
@@ -311,12 +458,14 @@ def process_message(msg: dict[str, Any]) -> list[dict[str, Any]]:
     try:
         responses = _forward_remote(msg, timeout)
     except requests.exceptions.Timeout:
+        _log(f"[websearch] timeout method={method} id={req_id} timeout={timeout}s")
         return [{
             "jsonrpc": "2.0",
             "id": req_id,
             "error": {"code": -32000, "message": "Provider MCP timed out"},
         }]
     except requests.exceptions.RequestException as e:
+        _log(f"[websearch] request error method={method} id={req_id} err={e}")
         return [{
             "jsonrpc": "2.0",
             "id": req_id,
@@ -325,7 +474,10 @@ def process_message(msg: dict[str, Any]) -> list[dict[str, Any]]:
 
     # Relay only JSON-RPC responses (payloads carrying an id) back to the stdio
     # client; swallow server-initiated notifications (e.g. notifications/message).
-    return [r for r in responses if "id" in r]
+    out = [r for r in responses if "id" in r]
+    if method == "tools/call":
+        _log(f"[websearch] reply tools/call id={req_id} responses={len(out)} summary={_summarize_responses(out)}")
+    return out
 
 
 def main() -> None:

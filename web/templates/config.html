@@ -586,6 +586,22 @@
                 <span id="cronNextRunInfo" class="text-muted"></span>
                 <span id="cronErrorInfo" style="color:#d9534f;"></span>
             </div>
+            <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px;">
+                <label style="margin:0;font-weight:500;" data-i18n="config.cron.maxDuration">最大任务时长</label>
+                <select id="cronMaxDurationSelect" class="form-control" style="width:auto;min-width:140px;" onchange="onCronMaxDurationSelectChange()">
+                    <option value="300" data-i18n="config.cron.duration5m">5 分钟</option>
+                    <option value="600" data-i18n="config.cron.duration10m">10 分钟</option>
+                    <option value="1200" data-i18n="config.cron.duration20m">20 分钟</option>
+                    <option value="1800" data-i18n="config.cron.duration30m">30 分钟（默认）</option>
+                    <option value="3600" data-i18n="config.cron.duration60m">1 小时</option>
+                    <option value="0" data-i18n="config.cron.durationUnlimited">无限制</option>
+                    <option value="custom" data-i18n="config.cron.durationCustom">自定义...</option>
+                </select>
+                <input type="number" id="cronMaxDurationCustom" class="form-control" style="width:120px;display:none;" min="1" step="1" placeholder="分钟" oninput="onCronMaxDurationCustomInput()">
+                <span id="cronMaxDurationCustomUnit" class="text-muted" style="display:none;" data-i18n="config.cron.durationMinutes">分钟</span>
+                <button class="btn btn-outline btn-sm" onclick="saveCronMaxDuration()"><span data-i18n="common.save">保存</span></button>
+                <span id="cronMaxDurationSaved" class="text-muted"></span>
+            </div>
             <small class="text-muted" style="display:block;margin-top:12px;" data-i18n="config.cron.hint">Helix 自维护调度（区别于系统 crond）：每 10 秒扫描到期任务，手工编辑 db/cron.json 会自动感知热重载；system 类型执行 Shell 命令，agent 类型交给智能体执行；错过的时点不回补。</small>
         </div>
     </div>

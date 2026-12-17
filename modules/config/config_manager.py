@@ -122,6 +122,9 @@ class ConfigManager:
                     "download_dir": "download"
                 }
             },
+            "cron": {
+                "max_task_duration": 1800
+            },
             "llm": {
                 "provider": "ollama_native",
                 "model": "qwen2.5:7b",

@@ -1042,6 +1042,7 @@ async function loadCronTasks() {
     renderCronOnceTasks(cronTasksCache, result.next_runs || {});
     cronOutputChannelsCache = result.output_channels || [];
     renderCronOutputChannelOptions();
+    loadCronMaxDurationConfig();
 }
 
 function renderCronOutputChannelOptions() {
@@ -1059,6 +1060,106 @@ function renderCronOutputChannelOptions() {
     `).join('');
     container.dataset.rendered = '1';
     updateMultiselectLabel('cronOutputChannelsCheckboxes');
+}
+
+async function loadCronMaxDurationConfig() {
+    const select = document.getElementById('cronMaxDurationSelect');
+    if (!select) return;
+    // Only load once per page visit to avoid clobbering user edits on refresh.
+    if (select.dataset.loaded === '1') return;
+    try {
+        const res = await apiCall('config.get', {});
+        const cronCfg = (res && res.config && res.config.cron) || {};
+        let seconds = cronCfg.max_task_duration;
+        if (seconds === undefined || seconds === null || seconds === '') seconds = 1800;
+        seconds = parseInt(seconds, 10);
+        if (isNaN(seconds)) seconds = 1800;
+        applyCronMaxDurationToUI(seconds);
+        select.dataset.loaded = '1';
+    } catch (e) {
+        applyCronMaxDurationToUI(1800);
+        select.dataset.loaded = '1';
+    }
+}
+
+function applyCronMaxDurationToUI(seconds) {
+    const select = document.getElementById('cronMaxDurationSelect');
+    const custom = document.getElementById('cronMaxDurationCustom');
+    const unit = document.getElementById('cronMaxDurationCustomUnit');
+    if (!select) return;
+    const presetValues = ['300', '600', '1200', '1800', '3600', '0'];
+    if (presetValues.includes(String(seconds))) {
+        select.value = String(seconds);
+        if (custom) { custom.style.display = 'none'; custom.value = ''; }
+        if (unit) unit.style.display = 'none';
+    } else {
+        select.value = 'custom';
+        if (custom) {
+            custom.style.display = '';
+            // Show minutes for readability; keep seconds precision if not whole minutes.
+            custom.value = (seconds % 60 === 0) ? (seconds / 60) : (seconds / 60).toFixed(2);
+        }
+        if (unit) unit.style.display = '';
+    }
+}
+
+function onCronMaxDurationSelectChange() {
+    const select = document.getElementById('cronMaxDurationSelect');
+    const custom = document.getElementById('cronMaxDurationCustom');
+    const unit = document.getElementById('cronMaxDurationCustomUnit');
+    if (!select) return;
+    const isCustom = select.value === 'custom';
+    if (custom) custom.style.display = isCustom ? '' : 'none';
+    if (unit) unit.style.display = isCustom ? '' : 'none';
+    if (isCustom && custom) custom.focus();
+}
+
+function onCronMaxDurationCustomInput() {
+    // no-op hook (kept for future validation UX)
+}
+
+function getCronMaxDurationSecondsFromUI() {
+    const select = document.getElementById('cronMaxDurationSelect');
+    const custom = document.getElementById('cronMaxDurationCustom');
+    if (!select) return 1800;
+    if (select.value === 'custom') {
+        const minutes = parseFloat(custom ? custom.value : '');
+        if (isNaN(minutes) || minutes <= 0) return null;
+        return Math.round(minutes * 60);
+    }
+    const v = parseInt(select.value, 10);
+    return isNaN(v) ? 1800 : v;
+}
+
+async function saveCronMaxDuration() {
+    const seconds = getCronMaxDurationSecondsFromUI();
+    const savedEl = document.getElementById('cronMaxDurationSaved');
+    if (seconds === null) {
+        showToast(__('config.cron.invalidMaxDuration'), 'error');
+        return;
+    }
+    const result = await apiCall('config.update', {
+        section: 'cron',
+        values: { max_task_duration: seconds }
+    });
+    if (result.success) {
+        showToast(__('config.cron.maxDurationSaved'), 'success');
+        if (savedEl) {
+            savedEl.textContent = seconds === 0
+                ? __('config.cron.durationUnlimited')
+                : formatCronDuration(seconds);
+            setTimeout(() => { if (savedEl.textContent) savedEl.textContent = ''; }, 3000);
+        }
+    } else {
+        showToast(__('config.cron.saveFailed') + (result.error || ''), 'error');
+    }
+}
+
+function formatCronDuration(seconds) {
+    if (seconds === 0) return __('config.cron.durationUnlimited');
+    if (seconds % 3600 === 0) return (seconds / 3600) + 'h';
+    if (seconds % 60 === 0) return (seconds / 60) + 'm';
+    return seconds + 's';
 }
 
 function setCronOutputChannelSelection(keys) {

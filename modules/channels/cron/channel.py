@@ -93,6 +93,27 @@ class CronChannel(ChannelAdapter):
             value = 1
         return max(1, value)
 
+    def _max_task_duration(self) -> Optional[int]:
+        """单任务最大执行时长（秒）。0/None 表示无限制；默认 1800（30 分钟）。
+
+        兼容旧配置键 cron.agent_timeout / cron.system_timeout（若新键未配置）。
+        """
+        cfg = ConfigManager()
+        raw = cfg.get("cron.max_task_duration", None)
+        if raw is None:
+            # backward compat: prefer agent_timeout if present, else system_timeout
+            legacy = cfg.get("cron.agent_timeout", None)
+            if legacy is None:
+                legacy = cfg.get("cron.system_timeout", None)
+            raw = legacy if legacy is not None else 1800
+        try:
+            seconds = int(raw)
+        except Exception:
+            seconds = 1800
+        if seconds <= 0:
+            return None
+        return max(60, seconds)
+
     def _ensure_workers(self) -> None:
         desired = self._max_concurrent_runs()
         with self._worker_lock:
@@ -296,8 +317,8 @@ class CronChannel(ChannelAdapter):
                     )
 
     def _run_system(self, task: Dict[str, Any]):
-        """system 任务：子进程执行 shell 命令，超时可配（cron.system_timeout 秒）。"""
-        timeout = ConfigManager().get("cron.system_timeout", 300)
+        """system 任务：子进程执行 shell 命令，超时由 cron.max_task_duration 控制。"""
+        timeout = self._max_task_duration()
         from modules.utils.paths import PROJECT_ROOT
 
         try:
@@ -318,19 +339,14 @@ class CronChannel(ChannelAdapter):
                 detail += f": {stderr[:2000]}"
             return "failed", output, detail
         except subprocess.TimeoutExpired:
-            return "failed", "", f"命令超时（>{timeout}s）"
+            return "failed", "", f"命令超时（>{timeout}s，最大任务时长限制）"
 
     def _run_agent(self, task: Dict[str, Any]):
         """agent 任务：把任务描述交给本通道私有 orchestrator 执行（带超时保护）。"""
         runtime = self.runtime
         if runtime is None or runtime.orchestrator is None:
             return "failed", "", "Cron 通道运行时尚未装配，无法执行 agent 任务"
-        timeout = ConfigManager().get("cron.agent_timeout", 900)
-        try:
-            timeout = int(timeout)
-        except Exception:
-            timeout = 900
-        timeout = max(60, timeout)
+        timeout = self._max_task_duration()
 
         request_id = f"req_{uuid.uuid4().hex[:12]}"
         result_box: Dict[str, Any] = {}
@@ -346,7 +362,7 @@ class CronChannel(ChannelAdapter):
         t.start()
         t.join(timeout=timeout)
         if t.is_alive():
-            return "failed", "", f"agent 任务超时（>{timeout}s），已停止等待（后台线程可能仍在收尾）"
+            return "failed", "", f"agent 任务超时（>{timeout}s，最大任务时长限制），已停止等待（后台线程可能仍在收尾）"
 
         if "error" in error_box:
             return "failed", "", error_box["error"]

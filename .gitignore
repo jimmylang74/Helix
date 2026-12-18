@@ -17,7 +17,8 @@ catch/
 mcp/codegraph/node
 mcp/codegraph/.node-extract.*
 
-# Local secrets / local notes (do not commit)
-Helix.json
+# Local runtime config / local notes (do not commit)
+Helix.run.json
+Helix.run.json.bak*
 修改exa的web_search_exa，增加API-KEY-2026-12-16.md
 

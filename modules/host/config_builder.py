@@ -1,9 +1,9 @@
 """
-Host 侧配置装配 — 从 Helix.json 构建 HelixCore 的 AgentConfig 快照。
+Host 侧配置装配 — 从运行时配置 Helix.run.json 构建 HelixCore 的 AgentConfig 快照。
 
 HelixCore 只定义 AgentConfig / SamplingParams 值对象；实际读取
-Helix.json 的动作由本模块完成，组合根与编排器热重载（update_config）
-均调用本函数。
+Helix.run.json（由 Helix.json 模板首次生成）的动作由本模块完成，
+组合根与编排器热重载（update_config）均调用本函数。
 """
 
 from HelixCore.orchestrator.config import AgentConfig, SamplingParams
@@ -11,7 +11,7 @@ from modules.config.config_manager import ConfigManager
 
 
 def build_agent_config_from_config_manager() -> AgentConfig:
-    """Build an AgentConfig snapshot from Helix.json (host-side read)."""
+    """Build an AgentConfig snapshot from Helix.run.json (host-side read)."""
     cm = ConfigManager()
     sampling = {
         phase: cm.get_graph_sampling(phase)

@@ -93,7 +93,7 @@ class AIEngineBackend(LLMBackend):
     """
 
     def __init__(self, log_file: Optional[str] = None):
-        """log_file 为通道级覆盖项；None 时回退 Helix.json 的 llm.log_file。"""
+        """log_file 为通道级覆盖项；None 时回退 Helix.run.json 的 llm.log_file。"""
         self.config = ConfigManager()
         self._provider = self.config.get("llm.provider", "ollama_native")
         self._explicit_log_file = log_file

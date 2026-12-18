@@ -52,7 +52,7 @@ A hybrid-driven AI Agent service built on Python / Flask / python-pptx / ai_engi
 - **Dynamic task graph**: The LLM can update the node graph during execution (`need_update_node`); failed paths are automatically marked and avoided, with up to `max_graph_updates` updates.
 - **Node-level context isolation**: Each node keeps its own conversation history and tool results to avoid context pollution; results are passed between nodes via `depends` dependencies.
 - **LLM-driven decisions**: The LLM handles task decomposition, tool-call decisions, node completion checks, and final summarization.
-- **Configurable intent system**: Built-in generic fallback intent; intents such as PPT generation and code generation are configured in `Helix.json` (including planning/node-execution/summarization prompts per phase) and can be dynamically added or changed via the Web console.
+- **Configurable intent system**: Built-in generic fallback intent; intents such as PPT generation and code generation are configured in runtime config `Helix.run.json` (created from template `Helix.json` on first start; including planning/node-execution/summarization prompts per phase) and can be dynamically added or changed via the Web console.
 - **Plugin-based tool system**: Three-layer architecture of built-in plugins + external plugins + MCP tools, with auto-discovery and hot-swap support.
 - **Multi-channel access**: Each channel (Web quick test / WeChat iLinkBot) owns a private agent runtime (orchestrator + tool registry + question broker); the LLM can only reach tools registered in its own channel. The channel tool trio (`ask_user` / `get_context` / `clear_context`) is adapted per channel.
 - **Terminal CLI quick test**: `Helix-cli.py` is a standalone application that calls a running Helix service over HTTP (Web channel) without starting any agent runtime in-process; it streams Thinking / node progress / final results over SSE and supports interactive ask_user plus `--json` machine-readable output.
@@ -92,13 +92,13 @@ git submodule update --init --recursive
 
 ### External Dependencies for MCP Tools
 
-Of the three built-in MCP servers ([mcp/searxng_server.py](mcp/searxng_server.py), [mcp/image_search_server.py](mcp/image_search_server.py), [mcp/weather_mcp.py](mcp/weather_mcp.py)), the first two rely on the following external environment conditions, configured under `mcp_servers.<name>.env` in `Helix.json`:
+Of the three built-in MCP servers ([mcp/searxng_server.py](mcp/searxng_server.py), [mcp/image_search_server.py](mcp/image_search_server.py), [mcp/weather_mcp.py](mcp/weather_mcp.py)), the first two rely on the following external environment conditions, configured under `mcp_servers.<name>.env` in runtime config `Helix.run.json` (template: `Helix.json`):
 
 | MCP Server | Tool | External Dependency | Config Keys |
 |------------|------|--------------------|-------------|
 | `mcp/searxng_server.py` | `web_search` | An **accessible SearXNG instance** with **JSON output format enabled** (`search.formats` in its `settings.yml` must include `json`; the official default only has `html`); this service must be able to reach the instance outbound | `SEARXNG_BASE_URL` (default `http://localhost:8888`), `SEARXNG_MAX_RESULTS` |
 | `mcp/image_search_server.py` | `image_search` | An **API Key** for Pexels and/or Unsplash; this service must be able to reach `api.pexels.com` / `api.unsplash.com` outbound | `IMAGE_PROVIDER` (`pexels`/`unsplash`), `PEXELS_API_KEY`, `UNSPLASH_API_KEY` |
-| `mcp/weather_mcp.py` | `weather` | No API key needed; must reach Open-Meteo outbound (`api.open-meteo.com` / `archive-api.open-meteo.com` / `geocoding-api.open-meteo.com`); listens on port 8004 by default, adjustable via `mcp_servers.weather.spawn.args` in `Helix.json` | (no env config keys) |
+| `mcp/weather_mcp.py` | `weather` | No API key needed; must reach Open-Meteo outbound (`api.open-meteo.com` / `archive-api.open-meteo.com` / `geocoding-api.open-meteo.com`); listens on port 8004 by default, adjustable via `mcp_servers.weather.spawn.args` in `Helix.run.json` | (no env config keys) |
 
 Notes:
 
@@ -177,7 +177,7 @@ python3 Helix-cli.py --intent thinking "Review today"
 answer="$(python3 Helix-cli.py --no-ask '1+1=?')"
 
 # Remote service
-python3 Helix-cli.py --host 192.168.10.39 --no-ask "Hello"
+python3 Helix-cli.py --host <server-ip> --no-ask "Hello"
 
 # Machine-readable output (stdout is a single JSON object)
 python3 Helix-cli.py --json --no-ask "What is 3+4?"
@@ -196,7 +196,7 @@ helix_cli "Write a Fibonacci script for me"
 |--------|-------------|---------|
 | `request` | Request text (positional) | — |
 | `--host` / `--port` | Helix address (admin port; RPC and SSE are same-origin) | `127.0.0.1` / `11556` |
-| `--intent` | Force an intent (`auto` for auto-detection, or one configured in `Helix.json`, e.g. `coding`/`ppt`/`thinking`) | `auto` |
+| `--intent` | Force an intent (`auto` for auto-detection, or one configured in `Helix.run.json`, e.g. `coding`/`ppt`/`thinking`) | `auto` |
 | `--no-ask` | Non-interactive: auto-reply `N/A` to ask_user | off |
 | `--no-thinking` | Hide Thinking stream output | off |
 | `--json` | stdout emits a single JSON object (`success`/`request_id`/`final_result`/`error`, etc.) | off |
@@ -240,7 +240,7 @@ Call via `POST /api/rpc`: `cron.list` / `cron.create` / `cron.update` / `cron.de
 
 Seven globally shared tools are available to the agent on any channel: `list_cron` / `create_cron` / `modify_cron` / `delete_cron` / `start_cron` / `stop_cron` / `cron_status`. The cron channel itself does not register the ask_user tool trio; planning prompts automatically trim their question sections accordingly.
 
-## Configuration File (`Helix.json`)
+## Configuration File (`Helix.json` template / `Helix.run.json` runtime)
 
 | Key | Description | Default |
 |-----|-------------|---------|
@@ -262,7 +262,8 @@ You can dynamically switch providers and fill in connection parameters from the 
 
 ```
 ├── Helix.py                  # Main entry (Flask dual ports: API + Admin)
-├── Helix.json                # Configuration file (LLM/MCP/intents/tools)
+├── Helix.json                # Template config (committable, no secrets)
+├── Helix.run.json            # Runtime config (local, not committed)
 ├── Helix-cli.py              # Standalone HTTP CLI (remote Web-channel quick test)
 ├── Helix-cli.sh              # helix_cli bash function wrapper
 ├── requirements.txt          # Python dependencies

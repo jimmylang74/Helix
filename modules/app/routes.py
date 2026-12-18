@@ -40,7 +40,7 @@ from modules.events.source_registry import get_source_registry
 # RPC agent/* 经其路由到 Web 通道私有运行时，用户应答/取消跨通道分发
 _channel_manager: Any = None
 
-# 固定内部意图白名单：不在 Helix.json intents.* 中注册，仅可经 intent 参数
+# 固定内部意图白名单：不在 Helix.run.json intents.* 中注册，仅可经 intent 参数
 # 显式指定（generic 为固定兜底；thinking 为内省意图，需经 build_injections
 # 注入画像/日期时间/地点上下文）
 FIXED_FORCED_INTENTS = {GENERIC_INTENT_ID, THINKING_INTENT_ID}

@@ -5,8 +5,8 @@ HelixCore 只提供 ToolRegistry 类型与内存态注册表；本模块负责�
 "知道外部世界"的装配动作：
 
 - discover_plugins: 扫描 plugins/ 与 plugins/user/ 目录，实例化 BaseTool 子类并注册
-- load_tool_config: 读取 Helix.json 的 plugins 段，应用 enabled/intents
-- save_tool_config: 将注册表启用态/意图写回 Helix.json 的 plugins 段
+- load_tool_config: 读取运行时配置 Helix.run.json 的 plugins 段，应用 enabled/intents
+- save_tool_config: 将注册表启用态/意图写回运行时配置 Helix.run.json 的 plugins 段
 
 对应 HelixCore 侧契约：HelixCore/tools/base.py（ToolRegistry/BaseTool 类型）。
 """
@@ -83,7 +83,7 @@ def _scan_plugin_dir(registry: ToolRegistry, plugin_dir: str, source: str) -> No
 
 
 def load_tool_config(registry: ToolRegistry) -> None:
-    """Load enable/disable state and intents from Helix.json (plugins section)."""
+    """Load enable/disable state and intents from Helix.run.json (plugins section)."""
     try:
         config = ConfigManager()
         tools_config = config.get("plugins", {})
@@ -93,13 +93,13 @@ def load_tool_config(registry: ToolRegistry) -> None:
             saved_intents = tool_cfg.get("intents")
             if saved_intents is not None:
                 tool.intents = saved_intents
-        log_info("plugin_loader: loaded tool config from Helix.json")
+        log_info("plugin_loader: loaded tool config from Helix.run.json")
     except Exception as e:
         log_warning(f"plugin_loader: failed to load tool config: {e}")
 
 
 def save_tool_config(registry: ToolRegistry) -> None:
-    """Persist tool config (enabled + intents) to Helix.json (plugins section)."""
+    """Persist tool config (enabled + intents) to Helix.run.json (plugins section)."""
     try:
         config = ConfigManager()
         tools_config = config.get("plugins", {})

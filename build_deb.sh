@@ -86,21 +86,41 @@ for log_file in debugout.log llm_engine.log llm_engine_cron.log llm_engine_wecha
     ln -s "${LOG_DIR}/${log_file}" "${APP_STAGE}/${log_file}"
 done
 
-# Package a deliberately minimal config. Machine-specific endpoints, API keys,
-# and all external MCP servers from the development checkout are not shipped.
-# ConfigManager fills the remaining sections with built-in defaults on first run.
+# Package a deliberately minimal template config. Machine-specific endpoints,
+# API keys, and external MCP servers from the development checkout are not shipped.
+# Helix.json is the template; runtime uses Helix.run.json (created on first start).
 cat > "${APP_STAGE}/Helix.json" <<'JSON'
 {
   "server": {
+    "rpc_port": 11555,
+    "admin_port": 11556,
+    "host": "0.0.0.0",
     "debug": false,
-    "proxy": ""
+    "language": "zh-CN",
+    "node_parallel_count": 1,
+    "output_dir": "output",
+    "log_file": "debugout.log",
+    "proxy": "",
+    "tiktoken_cache_dir": "tiktoken_cache"
   },
   "llm": {
     "provider": "ollama_native",
     "model": "qwen2.5:7b",
     "endpoint": "http://localhost:11434",
-    "api_key": ""
-  }
+    "api_key": "",
+    "verbose": true,
+    "stream": true,
+    "log_file": "llm_engine.log",
+    "max_input_tokens": 32768,
+    "max_graph_updates": 5,
+    "planning_max_ask_rounds": 5
+  },
+  "mcp": {
+    "reconnect_interval": 10
+  },
+  "mcp_servers": {},
+  "intents": {},
+  "plugins": {}
 }
 JSON
 
@@ -155,7 +175,9 @@ Description: Helix AI Agent
  An existing /etc/systemd/system/Helix.service remains authoritative.
 EOF
 
-printf '%s\n' "${APP_DIR}/Helix.json" "/etc/logrotate.d/helix" > "${DEBIAN_DIR}/conffiles"
+# Template config is a normal packaged file (not a conffile): new packages replace it.
+# Runtime config (Helix.run.json) is created locally on first start and never packaged.
+printf '%s\n' "/etc/logrotate.d/helix" > "${DEBIAN_DIR}/conffiles"
 
 cat > "${PKG_STAGE}/lib/systemd/system/Helix.service" <<'EOF'
 [Unit]
@@ -224,9 +246,14 @@ case "$1" in
         chmod 0750 "${DATA_DIR}"
         chmod 0755 "${LOG_DIR}"
 
-        # Config is edited by the web UI at runtime; keep ownership on upgrades.
-        dpkg-statoverride --update --add helix helix 0644 "${APP_DIR}/Helix.json" >/dev/null 2>&1 || true
-        chown helix:helix "${APP_DIR}/Helix.json"
+        # Runtime config is local state (not packaged). Create from template on first install.
+        if [ ! -f "${APP_DIR}/Helix.run.json" ] && [ -f "${APP_DIR}/Helix.json" ]; then
+            cp "${APP_DIR}/Helix.json" "${APP_DIR}/Helix.run.json"
+        fi
+        if [ -f "${APP_DIR}/Helix.run.json" ]; then
+            chown helix:helix "${APP_DIR}/Helix.run.json"
+            chmod 0644 "${APP_DIR}/Helix.run.json"
+        fi
 
         if [ ! -x "${VENV_DIR}/bin/python" ]; then
             python3 -m venv "${VENV_DIR}"
@@ -302,7 +329,7 @@ case "$1" in
             systemctl daemon-reload >/dev/null 2>&1 || true
         fi
         if [ "$1" = "purge" ]; then
-            dpkg-statoverride --remove /opt/helix/Helix.json >/dev/null 2>&1 || true
+            dpkg-statoverride --remove /opt/helix/Helix.run.json >/dev/null 2>&1 || true
             rm -rf "${DATA_DIR}" "${LOG_DIR}"
         fi
         ;;

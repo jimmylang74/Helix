@@ -22,7 +22,7 @@ from typing import Dict
 from modules.utils.logger import log_warning
 from modules.utils.paths import PROJECT_ROOT
 
-# Helix.md 画像文件位于项目根目录（与 Helix.py / Helix.json 同级）
+# Helix.md 画像文件位于项目根目录（与 Helix.py / Helix.run.json 同级）
 _PROFILE_FILE = os.path.join(PROJECT_ROOT, "Helix.md")
 
 # 默认时区偏移小时数（可配置 thinking.timezone_offset 覆盖）
@@ -85,7 +85,7 @@ def format_datetime_now() -> str:
 
 
 def format_location() -> str:
-    """默认地点（Helix.json default_location.city，附拼音）；未配置返回空串。"""
+    """默认地点（Helix.run.json default_location.city，附拼音）；未配置返回空串。"""
     try:
         from modules.config.config_manager import ConfigManager
 

@@ -49,7 +49,7 @@
 - **动态任务图**: 执行中 LLM 可更新节点图（`need_update_node`），失败路径自动标记并规避，支持 `max_graph_updates` 次更新
 - **节点级上下文隔离**: 每个节点维护独立的对话历史与工具结果，避免上下文污染；节点间通过 `depends` 依赖传递结果
 - **LLM驱动决策**: LLM负责任务分解、工具调用判断、节点完成判定、结果总结
-- **配置化意图体系**: 内置 generic 兜底意图，PPT 生成、代码生成等意图在 `Helix.json` 中配置（含规划/节点执行/总结各阶段提示词），可通过 Web 控制台动态增改
+- **配置化意图体系**: 内置 generic 兜底意图，PPT 生成、代码生成等意图在运行时配置 `Helix.run.json` 中配置（由模板 `Helix.json` 首次生成；含规划/节点执行/总结各阶段提示词），可通过 Web 控制台动态增改
 - **插件化工具体系**: 内置插件 + 外部插件 + MCP 工具三层架构，支持自动发现与热插拔
 - **多通道接入**: 每个通道（Web 快速测试 / 微信 iLinkBot）持有独立的私有 agent 运行时（编排器 + 工具注册表 + 提问 broker），LLM 只能触达所在通道的工具；通道三件套工具（`ask_user` / `get_context` / `clear_context`）按通道适配落点
 - **终端 CLI 快速测试**: `Helix-cli.py` 作为独立应用通过 HTTP 远程调用已运行的 Helix 服务（Web 通道，进程内不启动 Agent 实例），支持 Thinking/节点/最终结果 SSE 流式输出、ask_user 交互与 `--json` 机器可读输出
@@ -89,13 +89,13 @@ git submodule update --init --recursive
 
 ### MCP 工具外部依赖
 
-内建的三个 MCP Server（[mcp/searxng_server.py](mcp/searxng_server.py)、[mcp/image_search_server.py](mcp/image_search_server.py)、[mcp/weather_mcp.py](mcp/weather_mcp.py)）中，前两个额外依赖以下外部环境条件，配置项位于 `Helix.json` 的 `mcp_servers.<name>.env`：
+内建的三个 MCP Server（[mcp/searxng_server.py](mcp/searxng_server.py)、[mcp/image_search_server.py](mcp/image_search_server.py)、[mcp/weather_mcp.py](mcp/weather_mcp.py)）中，前两个额外依赖以下外部环境条件，配置项位于运行时配置 `Helix.run.json`（模板 `Helix.json`）的 `mcp_servers.<name>.env`：
 
 | MCP Server | 工具 | 外部依赖 | 配置项 |
 |------------|------|---------|--------|
 | `mcp/searxng_server.py` | `web_search` | 一个**可访问的 SearXNG 实例**，且**必须启用 JSON 输出格式**（其 `settings.yml` 的 `search.formats` 需包含 `json`，官方默认仅 `html`）；本服务需能出站访问该实例 | `SEARXNG_BASE_URL`（代码默认 `http://localhost:8888`）、`SEARXNG_MAX_RESULTS` |
 | `mcp/image_search_server.py` | `image_search` | Pexels 与/或 Unsplash 的 **API Key**；本服务需能出站访问 `api.pexels.com` / `api.unsplash.com` | `IMAGE_PROVIDER`（`pexels`/`unsplash`）、`PEXELS_API_KEY`、`UNSPLASH_API_KEY` |
-| `mcp/weather_mcp.py` | `weather` | 无密钥；需能出站访问 Open-Meteo（`api.open-meteo.com` / `archive-api.open-meteo.com` / `geocoding-api.open-meteo.com`）；监听端口默认 8004，可在 `Helix.json` 的 `mcp_servers.weather.spawn.args` 调整 | （无 env 配置项） |
+| `mcp/weather_mcp.py` | `weather` | 无密钥；需能出站访问 Open-Meteo（`api.open-meteo.com` / `archive-api.open-meteo.com` / `geocoding-api.open-meteo.com`）；监听端口默认 8004，可在 `Helix.run.json` 的 `mcp_servers.weather.spawn.args` 调整 | （无 env 配置项） |
 
 注意：
 
@@ -165,7 +165,8 @@ systemctl start Helix.service
 | 内容 | 路径 |
 |------|------|
 | 程序目录 | `/opt/helix` |
-| 配置 | `/opt/helix/Helix.json`（dpkg conffile，升级时保留本地修改） |
+| 配置模板 | `/opt/helix/Helix.json`（模板，升级时随包更新） |
+| 运行配置 | `/opt/helix/Helix.run.json`（本地运行时配置，首次启动从模板复制，升级保留） |
 | Python 虚拟环境 | `/var/lib/helix/venv` |
 | 运行时数据 | `/opt/helix/db`、`output`、`download`、`.codegraph` |
 | 日志 | `/var/log/helix`，并通过软链接挂在 `/opt/helix` 下 |
@@ -186,7 +187,7 @@ systemctl start Helix.service
 
 ### 配置说明
 
-包内 `/opt/helix/Helix.json` 是**最小配置**，不会复制当前开发机上的完整配置，也不会包含任何外部 MCP 服务器、内网地址或 API Key：
+包内 `/opt/helix/Helix.json` 是**最小模板配置**，不会复制当前开发机上的完整配置，也不会包含任何外部 MCP 服务器、内网地址或 API Key。首次启动时会复制为 `/opt/helix/Helix.run.json` 作为实际运行配置：
 
 ```json
 {
@@ -204,7 +205,7 @@ systemctl start Helix.service
 ```
 
 - 首次启动时 `ConfigManager` 会把缺失的内置字段补齐，包括默认意图、微信下载目录，以及 `searxng` / `image_search` 两个**本地** MCP 服务器；不会自动添加外部 MCP 服务器。
-- 如需接入外部 MCP 服务，请在安装完成后自行编辑 `/opt/helix/Helix.json` 的 `mcp_servers` 段，或通过管理控制台配置。
+- 如需接入外部 MCP 服务，请在安装完成后编辑 `/opt/helix/Helix.run.json` 的 `mcp_servers` 段，或通过管理控制台配置（不要把密钥写回模板 `Helix.json`）。
 - LLM 默认指向本机 Ollama（`http://localhost:11434`，`qwen2.5:7b`），代理默认关闭；请按实际环境修改。
 - `mcp` 依赖在包内限制为 `1.x`，因为当前 `mcp/weather_mcp.py` 仍使用 `mcp.server.fastmcp`（mcp 2.x 已移除该模块）。
 
@@ -280,7 +281,7 @@ python3 Helix-cli.py --intent thinking "回顾今天"
 answer="$(python3 Helix-cli.py --no-ask '1+1=?')"
 
 # 远程服务
-python3 Helix-cli.py --host 192.168.10.39 --no-ask "你好"
+python3 Helix-cli.py --host <server-ip> --no-ask "你好"
 
 # 机器可读输出（stdout 为单个 JSON 对象）
 python3 Helix-cli.py --json --no-ask "3+4 等于多少"
@@ -299,7 +300,7 @@ helix_cli "帮我写一个斐波那契脚本"
 |------|------|------|
 | `request` | 请求文本（位置参数） | — |
 | `--host` / `--port` | Helix 服务地址（admin 端口，RPC 与 SSE 同源） | `127.0.0.1` / `11556` |
-| `--intent` | 强制意图（`auto` 自动识别，或指定 `Helix.json` 中配置的意图，如 `coding`/`ppt`/`thinking`） | `auto` |
+| `--intent` | 强制意图（`auto` 自动识别，或指定 `Helix.run.json` 中配置的意图，如 `coding`/`ppt`/`thinking`） | `auto` |
 | `--no-ask` | 非交互：ask_user 自动答复 `N/A` | 关 |
 | `--no-thinking` | 屏蔽 Thinking 过程输出 | 关 |
 | `--json` | stdout 输出单个 JSON 对象（`success`/`request_id`/`final_result`/`error` 等） | 关 |
@@ -343,7 +344,7 @@ Helix 内置自维护的定时任务调度器（区别于操作系统 crond）�
 
 智能体侧提供 7 个全局共享工具（任何通道可用）：`list_cron` / `create_cron` / `modify_cron` / `delete_cron` / `start_cron` / `stop_cron` / `cron_status`。Cron 通道本身不注册 ask_user 等三件套工具，规划提示词中的提问环节会自动裁剪。
 
-## 配置文件 (`Helix.json`)
+## 配置文件 (`Helix.json` 模板 / `Helix.run.json` 运行时)
 
 | 配置项 | 说明 | 默认值 |
 |--------|------|--------|
@@ -366,7 +367,8 @@ Helix 内置自维护的定时任务调度器（区别于操作系统 crond）�
 
 ```
 ├── Helix.py                  # 主入口 (Flask 双端口: API + Admin)
-├── Helix.json                 # 配置文件 (LLM/MCP/意图/工具)
+├── Helix.json                 # 配置模板 (可提交，不含密钥)
+├── Helix.run.json             # 运行时配置 (本地生成，不提交)
 ├── Helix-cli.py               # 独立 HTTP CLI（远程 Web 通道快速测试）
 ├── Helix-cli.sh               # helix_cli bash 函数封装
 ├── requirements.txt           # Python 依赖

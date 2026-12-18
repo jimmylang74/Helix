@@ -1,17 +1,23 @@
 """
 Configuration manager for AI Agent Service.
-Reads/writes Helix.json configuration file.
+
+Reads/writes the runtime config file (Helix.run.json).
+On first start, if the runtime config is missing, it is copied from the
+template config (Helix.json). The template is never modified at runtime.
 """
 
 import os
 import json
+import shutil
 import threading
 from typing import Any, Dict, Optional
 
 from modules.utils.paths import PROJECT_ROOT
 
-# Default config path
-DEFAULT_CONFIG_PATH = os.path.join(PROJECT_ROOT, "Helix.json")
+# Template config (shipped in git / deb package). Never written at runtime.
+DEFAULT_TEMPLATE_PATH = os.path.join(PROJECT_ROOT, "Helix.json")
+# Runtime config (local, git-ignored). This is the only file read/written.
+DEFAULT_CONFIG_PATH = os.path.join(PROJECT_ROOT, "Helix.run.json")
 
 
 class ConfigManager:
@@ -37,8 +43,32 @@ class ConfigManager:
         self._lock = threading.Lock()
         self._load()
 
+    def _bootstrap_runtime_config(self):
+        """Create runtime config from template on first start.
+
+        Only creates the runtime file when it does not exist. The template is
+        never modified. If the template is missing, fall back to built-in defaults.
+        """
+        if os.path.exists(self._config_path):
+            return
+        os.makedirs(os.path.dirname(self._config_path) or ".", exist_ok=True)
+        if os.path.exists(DEFAULT_TEMPLATE_PATH):
+            try:
+                shutil.copyfile(DEFAULT_TEMPLATE_PATH, self._config_path)
+                from modules.utils.logger import log_info
+                log_info(f"Runtime config created from template: {DEFAULT_TEMPLATE_PATH} -> {self._config_path}")
+                return
+            except Exception as e:
+                from modules.utils.logger import log_warning
+                log_warning(f"Failed to copy template config {DEFAULT_TEMPLATE_PATH}: {e}, using defaults")
+        self._data = self._defaults()
+        self._save()
+        from modules.utils.logger import log_info
+        log_info(f"Runtime config created with defaults: {self._config_path}")
+
     def _load(self):
         """Load configuration from JSON file."""
+        self._bootstrap_runtime_config()
         if os.path.exists(self._config_path):
             try:
                 with open(self._config_path, "r", encoding="utf-8") as f:
@@ -74,6 +104,7 @@ class ConfigManager:
                 self._data = self._defaults()
                 self._save()
         else:
+            # Should not happen (bootstrap creates it), but keep a safe fallback.
             self._data = self._defaults()
             self._save()
 
@@ -107,12 +138,12 @@ class ConfigManager:
                 "rpc_port": 11555,
                 "admin_port": 11556,
                 "host": "0.0.0.0",
-                "debug": True,
+                "debug": False,
                 "language": "zh-CN",
                 "node_parallel_count": 1,
                 "output_dir": "output",
                 "log_file": "debugout.log",
-                "proxy": "http://192.168.10.2:7890",
+                "proxy": "",
                 "tiktoken_cache_dir": "tiktoken_cache"
             },
             "default_location": {

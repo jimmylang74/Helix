@@ -162,7 +162,8 @@ def main():
     from modules.channels.wechat.channel import WeChatChannel
     from modules.channels.wechat.ilink_client import ILinkBotsClient
 
-    # ① Host 驱动共享工具池：扫描插件目录 + 读取 Helix.json 配置 + 装载 MCP。
+    # ① Host 驱动共享工具池：扫描插件目录 + 读取运行时配置 Helix.run.json + 装载 MCP。
+    #    （首次启动时 Helix.run.json 不存在则从模板 Helix.json 复制生成）
     #    该池仅作为通用工具来源；各通道私有 registry 在装配时从此复制，
     #    并追加本通道专属的 ask_user / get_context / clear_context 实例。
     from modules.host.plugin_loader import discover_plugins, load_tool_config

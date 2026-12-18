@@ -50,12 +50,12 @@ HelixCore 通过五个抽象基类端口与 Host 交互，全部由 Host 在**�
 - `set_intent_provider(provider)`：意图列表来源（解析 `intents=['*']` 通配工具时使用）。
 - `set_logger(sink)`：日志输出（工具注册/覆盖提示）。
 
-HelixCore 不知道 Helix.json / plugins / MCP 配置；扫描插件目录、读写 `Helix.json` 的 `plugins` 段等装配动作由 Host 侧 `modules/host/plugin_loader.py` 完成：
-`discover_plugins(registry)`（扫描 `plugins/` 与 `plugins/user/`）→ `load_tool_config(registry)`（应用启用态/意图）→ `save_tool_config(registry)`（持久化）。
+HelixCore 不知道 Helix.json 模板 / Helix.run.json 运行时配置 / plugins / MCP 配置；扫描插件目录、读写运行时配置 `Helix.run.json` 的 `plugins` 段等装配动作由 Host 侧 `modules/host/plugin_loader.py` 完成：
+`discover_plugins(registry)`（扫描 `plugins/` 与 `plugins/user/`）→ `load_tool_config(registry)`（应用启用态/意图）→ `save_tool_config(registry)`（持久化到 `Helix.run.json`）。
 
 ### 1.3 组合根装配
 
-- **服务入口** [Helix.py](Helix.py) `main()`：创建 `ConfigManager` → `tool_registry.set_intent_provider(intent_store)` + `set_logger(HostLogSink())` → `plugin_loader.discover_plugins(tool_registry)` + `load_tool_config(tool_registry)` → MCP 注册 → 构造 `AgentOrchestrator`（端口全部显式传入）→ 启动双端口（RPC + Admin）。
+- **服务入口** [Helix.py](Helix.py) `main()`：创建 `ConfigManager`（读取 `Helix.run.json`，缺失则从模板 `Helix.json` 复制）→ `tool_registry.set_intent_provider(intent_store)` + `set_logger(HostLogSink())` → `plugin_loader.discover_plugins(tool_registry)` + `load_tool_config(tool_registry)` → MCP 注册 → 构造 `AgentOrchestrator`（端口全部显式传入）→ 启动双端口（RPC + Admin）。
 - **编排器** `HelixCore/orchestrator/orchestrator.py` `AgentOrchestrator.__init__` 接受六端口 `(llm_backend, config, event_sink, intent_provider, tool_registry, event_bus)`，**全部必填、无默认回退**；另接受可选扩展点 `log`（默认 `NullLogSink` 静默）、`refresh_config`（未注入时静默降级）。任何必填端口缺省都会在构造时抛 `TypeError`。ask_user 唤醒与使用记录持久化均由 Host 侧负责（`ToolContext.cancel()` / `history_store.record()`），不注入 HelixCore。
 
 ## 2. 设计要点
@@ -72,12 +72,12 @@ HelixCore 不知道 Helix.json / plugins / MCP 配置；扫描插件目录、读
 
 ### 2.2 通用意图兜底
 
-`GENERIC_INTENT_ID = "generic"`（`HelixCore/prompts/task_graph_prompts.py`）为固定内置兜底意图：恒存在、恒排最前、恒可用、禁止注册/更新/删除。`ppt` / `coding` 等意图在 `Helix.json` 配置化注册，各阶段提示词（规划/节点执行/总结）均可按意图覆盖，未配置的意图回退 generic 模板。
+`GENERIC_INTENT_ID = "generic"`（`HelixCore/prompts/task_graph_prompts.py`）为固定内置兜底意图：恒存在、恒排最前、恒可用、禁止注册/更新/删除。`ppt` / `coding` 等意图在 `Helix.run.json`（模板 `Helix.json`）中配置化注册，各阶段提示词（规划/节点执行/总结）均可按意图覆盖，未配置的意图回退 generic 模板。
 
 ### 2.3 工具体系
 
 - `BaseTool`（`HelixCore/tools/base.py`）：所有工具抽象基类。子类需实现 `name` / `description` / `intents` / `parameters` / `execute(**kwargs)`。
-- `ToolRegistry`：内存态单例注册表（注册/查询/执行/启停）。装配由 Host 侧 `modules/host/plugin_loader.py` 完成：`discover_plugins()` 扫描 `plugins/`（内部插件）与 `plugins/user/`（外部插件），跳过 `mcp_tools.py`（MCP 工具单独注册）；`load_tool_config()` / `save_tool_config()` 负责 `Helix.json` 的 `plugins` 段读写。
+- `ToolRegistry`：内存态单例注册表（注册/查询/执行/启停）。装配由 Host 侧 `modules/host/plugin_loader.py` 完成：`discover_plugins()` 扫描 `plugins/`（内部插件）与 `plugins/user/`（外部插件），跳过 `mcp_tools.py`（MCP 工具单独注册）；`load_tool_config()` / `save_tool_config()` 负责 `Helix.run.json` 的 `plugins` 段读写。
 - 通配意图：`intents = ['*']` 或空列表表示「所有意图可用」，注册表按注入的 IntentProvider 解析为实际意图 ID 列表。
 
 ## 3. 目录结构
@@ -151,7 +151,7 @@ from modules.host.tool_context import ToolContext
 from modules.host.config_builder import build_agent_config_from_config_manager
 from modules.channels.web import history_store
 
-# 工具注册表：注入意图提供者与日志实现，再由 Host 装配（扫描插件 + 读取 Helix.json）
+# 工具注册表：注入意图提供者与日志实现，再由 Host 装配（扫描插件 + 读取 Helix.run.json）
 tool_registry.set_intent_provider(intent_store)
 tool_registry.set_logger(HostLogSink())
 discover_plugins(tool_registry)
@@ -298,7 +298,7 @@ Host 默认实现：`modules/host/llm_event_bus.py` `LlmEventBusImpl`（包装 `
 
 ## 6. 兼容性说明
 
-- 重构过程中未改动任何外部契约：SSE 事件格式、RPC method 名、ask_user 协议、`Helix.json` schema、前端 JS 全部保持不变。
+- 重构过程中未改动任何外部契约：SSE 事件格式、RPC method 名、ask_user 协议、`Helix.run.json` schema（与模板 `Helix.json` 同结构）、前端 JS 全部保持不变。
 - 原 Host 侧直连调用已收敛为五端口注入（`modules/host/` 适配器），旧 shim 文件（如 `tool_base.py`）已删除，全仓无残留引用。
 
 ## 7. 测试

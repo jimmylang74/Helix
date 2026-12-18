@@ -1123,6 +1123,7 @@ class AgentOrchestrator:
             provider=provider,
             model=model,
             streaming=True,
+            log=self._log,
         )
 
     def _get_estimator(self, request_id: str):

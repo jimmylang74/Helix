@@ -18,7 +18,10 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Callable, ClassVar, Protocol, cast, final, override
+from typing import TYPE_CHECKING, Callable, ClassVar, Protocol, cast, final, override
+
+if TYPE_CHECKING:
+    from HelixCore.interface import LogSink
 
 __all__ = [
     "TokenUsage",
@@ -352,15 +355,24 @@ def _is_local_ollama(provider: str) -> bool:
     return provider.strip().lower() in ("ollama", "ollama_native")
 
 
-def _estimate_chain(model: str, simple_last_resort: bool = False) -> TokenEstimator:
+def _estimate_chain(
+    model: str,
+    simple_last_resort: bool = False,
+    log: LogSink | None = None,
+) -> TokenEstimator:
     """Pick the most accurate estimator that can be constructed for ``model``.
 
     Rungs: HF tokenizer (exact model family) → tiktoken (model-specific
     encoding, then generic ``cl100k_base``). Each rung is skipped on
     construction failure (missing dependency or unresolvable model id).
-    With ``simple_last_resort`` set, a byte-based simple counter catches
-    any remaining failure; otherwise tiktoken is the guaranteed floor and
-    a missing install raises ImportError.
+    If the generic tiktoken encoding cannot be loaded for a runtime reason
+    (BPE file download failed — e.g. SSLError while the network path is not
+    ready; hash mismatch; cache I/O error), estimation degrades to the
+    byte-based simple counter: token counting is auxiliary and must not
+    take down the whole request. The degradation is reported through
+    ``log`` when a sink is provided. With ``simple_last_resort`` set, the
+    simple counter also catches any remaining failure; a missing tiktoken
+    install still raises ImportError unless that flag is set.
     """
     try:
         return HFEstimator(model_name=model)
@@ -370,10 +382,23 @@ def _estimate_chain(model: str, simple_last_resort: bool = False) -> TokenEstima
         return TiktokenEstimator(model_name=model)
     except (ImportError, KeyError):
         pass
+    except Exception:
+        # Model-specific encodings may also require an online download; a
+        # network/IO failure here must not block the request — fall through
+        # to the generic encoding rung.
+        pass
     try:
         return TiktokenEstimator()
     except ImportError:
         pass
+    except Exception as exc:
+        if log is not None:
+            log.warning(
+                "tiktoken cl100k_base unavailable "
+                f"({type(exc).__name__}: {exc}); "
+                "token estimation degraded to SimpleEstimator"
+            )
+        return SimpleEstimator()
     if simple_last_resort:
         return SimpleEstimator()
     raise ImportError("tiktoken is required for non-Ollama token estimation; run 'pip install tiktoken'")
@@ -384,6 +409,7 @@ def create_estimator_for_config(
     provider: str,
     model: str,
     streaming: bool,
+    log: LogSink | None = None,
 ) -> TokenEstimator:
     """Return the best :class:`TokenEstimator` for an LLM configuration.
 
@@ -391,11 +417,15 @@ def create_estimator_for_config(
     so real response counts are read from the ``usage`` payload; streaming
     calls (litellm drops usage on the stream path) fall back through
     HF → tiktoken → byte-based simple. Non-Ollama providers go straight to
-    HF → tiktoken, with generic tiktoken as the guaranteed floor. Inspect
-    the returned estimator's ``name`` to see which rung was chosen.
+    HF → tiktoken; if the generic tiktoken encoding cannot be loaded (e.g.
+    the BPE download fails while the network is not ready), estimation
+    degrades to the byte-based simple counter instead of failing the whole
+    request. ``log`` (optional LogSink port) receives a warning when that
+    degradation happens. Inspect the returned estimator's ``name`` to see
+    which rung was chosen.
     """
     if _is_local_ollama(provider):
         if streaming:
-            return _estimate_chain(model, simple_last_resort=True)
+            return _estimate_chain(model, simple_last_resort=True, log=log)
         return OllamaUsageCounter()
-    return _estimate_chain(model)
+    return _estimate_chain(model, log=log)

@@ -28,8 +28,9 @@ from flask import Flask
 # Add project root to path
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from modules.utils.logger import init_logger, log_info, log_error, log_orchestrator
+from modules.utils.logger import init_logger, log_info, log_error, log_orchestrator, log_warning
 from modules.config.config_manager import ConfigManager
+from modules.utils.paths import project_path
 from modules.app.routes import api_bp, admin_bp, create_admin_routes
 from modules.channels.thinking.webhook_routes import thinking_bp
 from modules.channels.routes import imbot_bp
@@ -77,6 +78,50 @@ def create_admin_app() -> Flask:
     return app
 
 
+def _prepare_tiktoken_cache(config: ConfigManager) -> None:
+    """Point tiktoken's encoding cache at a persistent dir and warm it at startup.
+
+    tiktoken caches cl100k_base.tiktoken under /tmp/data-gym-cache by default;
+    /tmp does not survive reboots on this host, so the first task after boot
+    had to re-download the encoding file — and when the outbound network path
+    was not ready yet (gateway fake-ip proxy still starting up), that download
+    failure once took down an entire cron task (2026-12-18 06:30).
+
+    ``server.tiktoken_cache_dir`` (project-relative or absolute) keeps the
+    cache persistent across reboots. The warm-up — cache hit → read locally,
+    miss → download — runs in a background thread so a slow or failing
+    download never blocks startup; runtime token estimation degrades to
+    SimpleEstimator (with a warning) until the cache is available. An empty
+    value disables the feature and keeps tiktoken's /tmp default.
+    """
+    cache_dir = str(config.get("server.tiktoken_cache_dir", "") or "").strip()
+    if not cache_dir:
+        return
+    if not os.path.isabs(cache_dir):
+        cache_dir = project_path(cache_dir)
+    os.environ["TIKTOKEN_CACHE_DIR"] = cache_dir
+    try:
+        os.makedirs(cache_dir, exist_ok=True)
+    except OSError as exc:
+        log_warning(f"tiktoken cache dir not usable ({cache_dir}): {exc}")
+        return
+
+    def _warm() -> None:
+        try:
+            import tiktoken
+            # 缓存命中时直接读本地文件，缺失时才发起下载
+            tiktoken.get_encoding("cl100k_base")
+            log_info(f"tiktoken cache ready: {cache_dir}")
+        except Exception as exc:
+            log_warning(
+                f"tiktoken cl100k_base warm-up failed "
+                f"({type(exc).__name__}: {exc}); token estimation degrades "
+                "to SimpleEstimator until the cache is available"
+            )
+
+    threading.Thread(target=_warm, name="tiktoken-warmup", daemon=True).start()
+
+
 def main():
     parser = argparse.ArgumentParser(description="AI Hybrid Agent Service")
     parser.add_argument("--rpc-port", type=int, default=None, help="JSON-RPC 2.0 API port (default: 11555, endpoint: POST /api/rpc)")
@@ -96,6 +141,9 @@ def main():
 
     # Initialize logger
     init_logger(config.get("server.log_file", "debugout.log"), console=debug)
+
+    # tiktoken 编码缓存：持久目录 + 启动预热（详见函数 docstring）
+    _prepare_tiktoken_cache(config)
 
     # Suppress Flask/werkzeug access logs (GET / 200, etc.)
     import logging

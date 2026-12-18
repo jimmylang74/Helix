@@ -112,7 +112,8 @@ class ConfigManager:
                 "node_parallel_count": 1,
                 "output_dir": "output",
                 "log_file": "debugout.log",
-                "proxy": "http://192.168.10.2:7890"
+                "proxy": "http://192.168.10.2:7890",
+                "tiktoken_cache_dir": "tiktoken_cache"
             },
             "default_location": {
                 "city": "Nanjing"

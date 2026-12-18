@@ -2,6 +2,7 @@
 debugout.log
 output/
 download/
+tiktoken_cache/
 __pycache__/
 .env
 .git-credential-helper.sh

@@ -339,12 +339,20 @@ async function loadMCPServers() {
     // Built-in: SearXNG
     const searxng = mcpServers.searxng || {};
     document.getElementById('mcpSearxngEnabled').checked = searxng.enabled !== false;
+    const sxCmd = document.getElementById('mcpSearxngCommand');
+    if (sxCmd) sxCmd.value = searxng.command || 'python3';
+    const sxArgs = document.getElementById('mcpSearxngArgs');
+    if (sxArgs) sxArgs.value = (searxng.args || ['mcp/searxng_server.py']).join('\n');
     document.getElementById('mcpSearxngUrl').value = (searxng.env && searxng.env.SEARXNG_BASE_URL) || '';
     document.getElementById('mcpSearxngMaxResults').value = (searxng.env && searxng.env.SEARXNG_MAX_RESULTS) || 10;
 
     // Built-in: Image Search
     const img = mcpServers.image_search || {};
     document.getElementById('mcpImageSearchEnabled').checked = img.enabled !== false;
+    const imgCmd = document.getElementById('mcpImageSearchCommand');
+    if (imgCmd) imgCmd.value = img.command || 'python3';
+    const imgArgs = document.getElementById('mcpImageSearchArgs');
+    if (imgArgs) imgArgs.value = (img.args || ['mcp/image_search_server.py']).join('\n');
     document.getElementById('mcpImageSearchProvider').value = (img.env && img.env.IMAGE_PROVIDER) || 'pexels';
     document.getElementById('mcpImageSearchPexelsKey').value = (img.env && img.env.PEXELS_API_KEY) || '';
     document.getElementById('mcpImageSearchUnsplashKey').value = (img.env && img.env.UNSPLASH_API_KEY) || '';
@@ -364,11 +372,38 @@ async function loadMCPServers() {
     const wArgs = document.getElementById('mcpWeatherArgs');
     if (wArgs) wArgs.value = (wSpawn.args || []).join('\n');
 
+    // Built-in: Web Search
+    const ws = mcpServers.websearch || {};
+    const wsEnv = ws.env || {};
+    const wsEnabled = document.getElementById('mcpWebsearchEnabled');
+    if (wsEnabled) wsEnabled.checked = ws.enabled !== false;
+    const wsCmd = document.getElementById('mcpWebsearchCommand');
+    if (wsCmd) wsCmd.value = ws.command || 'python3';
+    const wsArgs = document.getElementById('mcpWebsearchArgs');
+    if (wsArgs) wsArgs.value = (ws.args || ['mcp/websearch/websearch_mcp.py']).join('\n');
+    const wsProvider = document.getElementById('mcpWebsearchProvider');
+    if (wsProvider) wsProvider.value = wsEnv.WEBSEARCH_PROVIDER || 'exa';
+    const wsFallback = document.getElementById('mcpWebsearchFallback');
+    if (wsFallback) wsFallback.value = wsEnv.WEBSEARCH_FALLBACK_PROVIDER || '';
+    const wsExa = document.getElementById('mcpWebsearchExaKey');
+    if (wsExa) wsExa.value = wsEnv.EXA_API_KEY || '';
+    const wsTavily = document.getElementById('mcpWebsearchTavilyKey');
+    if (wsTavily) wsTavily.value = wsEnv.TAVILY_API_KEY || '';
+
+    // Built-in: CodeGraph
+    const cg = mcpServers.codegraph || {};
+    const cgEnabled = document.getElementById('mcpCodegraphEnabled');
+    if (cgEnabled) cgEnabled.checked = cg.enabled !== false;
+    const cgCmd = document.getElementById('mcpCodegraphCommand');
+    if (cgCmd) cgCmd.value = cg.command || 'mcp/codegraph/bin/codegraph';
+    const cgArgs = document.getElementById('mcpCodegraphArgs');
+    if (cgArgs) cgArgs.value = (cg.args || ['serve', '--mcp']).join('\n');
+
     renderCustomMCPServers(mcpServers);
 }
 
 function renderCustomMCPServers(mcpServers) {
-    const customNames = Object.keys(mcpServers).filter(n => n !== 'searxng' && n !== 'image_search' && n !== 'weather');
+    const customNames = Object.keys(mcpServers).filter(n => n !== 'searxng' && n !== 'image_search' && n !== 'weather' && n !== 'websearch' && n !== 'codegraph');
     const tbody = document.getElementById('mcpCustomServersTable');
     if (customNames.length === 0) {
         tbody.innerHTML = '<tr><td colspan="6" class="text-center text-muted">' + __('config.mcp.noCustom') + '</td></tr>';
@@ -437,11 +472,14 @@ function initMCPStatusStream() {
 // ── Built-in MCP: SearXNG ──────────────────────────────────
 
 async function saveBuiltinMCPSearxng() {
+    const cmd = (document.getElementById('mcpSearxngCommand')?.value || '').trim() || 'python3';
+    const argsText = document.getElementById('mcpSearxngArgs')?.value || '';
+    const args = argsText.split('\n').map(s => s.trim()).filter(Boolean);
     const config = {
         type: 'local',
         enabled: document.getElementById('mcpSearxngEnabled').checked,
-        command: 'python3',
-        args: ['mcp/searxng_server.py'],
+        command: cmd,
+        args: args.length ? args : ['mcp/searxng_server.py'],
         env: {
             SEARXNG_BASE_URL: document.getElementById('mcpSearxngUrl').value || 'http://localhost:8888',
             SEARXNG_MAX_RESULTS: String(parseInt(document.getElementById('mcpSearxngMaxResults').value) || 10),
@@ -460,11 +498,14 @@ async function saveBuiltinMCPSearxng() {
 // ── Built-in MCP: Image Search ─────────────────────────────
 
 async function saveBuiltinMCPImageSearch() {
+    const cmd = (document.getElementById('mcpImageSearchCommand')?.value || '').trim() || 'python3';
+    const argsText = document.getElementById('mcpImageSearchArgs')?.value || '';
+    const args = argsText.split('\n').map(s => s.trim()).filter(Boolean);
     const config = {
         type: 'local',
         enabled: document.getElementById('mcpImageSearchEnabled').checked,
-        command: 'python3',
-        args: ['mcp/image_search_server.py'],
+        command: cmd,
+        args: args.length ? args : ['mcp/image_search_server.py'],
         env: {
             IMAGE_PROVIDER: document.getElementById('mcpImageSearchProvider').value,
             PEXELS_API_KEY: document.getElementById('mcpImageSearchPexelsKey').value,
@@ -509,19 +550,78 @@ async function saveBuiltinMCPWeather() {
     }
 }
 
+// ── Built-in MCP: Web Search ───────────────────────────────
+
+async function saveBuiltinMCPWebsearch() {
+    const cmd = (document.getElementById('mcpWebsearchCommand')?.value || '').trim() || 'python3';
+    const argsText = document.getElementById('mcpWebsearchArgs')?.value || '';
+    const args = argsText.split('\n').map(s => s.trim()).filter(Boolean);
+    const config = {
+        type: 'local',
+        enabled: document.getElementById('mcpWebsearchEnabled').checked,
+        command: cmd,
+        args: args.length ? args : ['mcp/websearch/websearch_mcp.py'],
+        env: {
+            WEBSEARCH_PROVIDER: document.getElementById('mcpWebsearchProvider').value || 'exa',
+            WEBSEARCH_FALLBACK_PROVIDER: document.getElementById('mcpWebsearchFallback').value || '',
+            EXA_API_KEY: document.getElementById('mcpWebsearchExaKey').value.trim(),
+            TAVILY_API_KEY: document.getElementById('mcpWebsearchTavilyKey').value.trim(),
+        },
+    };
+    const result = await apiCall('mcp.servers.save', { name: 'websearch', ...config });
+    if (result.success) {
+        showToast(__('config.mcp.websearchSaveSuccess'), 'success');
+        loadMCPServers();
+        loadPlugins();
+    } else {
+        showToast(__('config.mcp.saveFailed') + (result.error || __('config.llm.unknownError')), 'error');
+    }
+}
+
+// ── Built-in MCP: CodeGraph ────────────────────────────────
+
+async function saveBuiltinMCPCodegraph() {
+    const cmd = document.getElementById('mcpCodegraphCommand').value.trim() || 'mcp/codegraph/bin/codegraph';
+    const argsText = document.getElementById('mcpCodegraphArgs').value;
+    const args = argsText.split('\n').map(s => s.trim()).filter(Boolean);
+    const config = {
+        type: 'local',
+        enabled: document.getElementById('mcpCodegraphEnabled').checked,
+        command: cmd,
+        args: args.length ? args : ['serve', '--mcp'],
+    };
+    const result = await apiCall('mcp.servers.save', { name: 'codegraph', ...config });
+    if (result.success) {
+        showToast(__('config.mcp.codegraphSaveSuccess'), 'success');
+        loadMCPServers();
+        loadPlugins();
+    } else {
+        showToast(__('config.mcp.saveFailed') + (result.error || __('config.llm.unknownError')), 'error');
+    }
+}
+
 // ── Built-in MCP: Test Connection ──────────────────────────
 
 async function testBuiltinMCP(name) {
     const btn = event.target;
     btn.disabled = true;
     btn.textContent = __('config.mcp.testingLabel');
-    const resultElIds = { searxng: 'mcpSearxngTestResult', image_search: 'mcpImageSearchTestResult', weather: 'mcpWeatherTestResult' };
+    const resultElIds = {
+        searxng: 'mcpSearxngTestResult',
+        image_search: 'mcpImageSearchTestResult',
+        weather: 'mcpWeatherTestResult',
+        websearch: 'mcpWebsearchTestResult',
+        codegraph: 'mcpCodegraphTestResult',
+    };
     const resultEl = document.getElementById(resultElIds[name] || 'mcpSearxngTestResult');
 
     let config;
     if (name === 'searxng') {
+        const cmd = (document.getElementById('mcpSearxngCommand')?.value || '').trim() || 'python3';
+        const argsText = document.getElementById('mcpSearxngArgs')?.value || '';
+        const args = argsText.split('\n').map(s => s.trim()).filter(Boolean);
         config = {
-            type: 'local', command: 'python3', args: ['mcp/searxng_server.py'],
+            type: 'local', command: cmd, args: args.length ? args : ['mcp/searxng_server.py'],
             env: {
                 SEARXNG_BASE_URL: document.getElementById('mcpSearxngUrl').value || 'http://localhost:8888',
                 SEARXNG_MAX_RESULTS: String(parseInt(document.getElementById('mcpSearxngMaxResults').value) || 10),
@@ -541,9 +641,36 @@ async function testBuiltinMCP(name) {
                 wait_timeout: 15,
             },
         };
-    } else {
+    } else if (name === 'websearch') {
+        const cmd = (document.getElementById('mcpWebsearchCommand')?.value || '').trim() || 'python3';
+        const argsText = document.getElementById('mcpWebsearchArgs')?.value || '';
+        const args = argsText.split('\n').map(s => s.trim()).filter(Boolean);
         config = {
-            type: 'local', command: 'python3', args: ['mcp/image_search_server.py'],
+            type: 'local',
+            command: cmd,
+            args: args.length ? args : ['mcp/websearch/websearch_mcp.py'],
+            env: {
+                WEBSEARCH_PROVIDER: document.getElementById('mcpWebsearchProvider').value || 'exa',
+                WEBSEARCH_FALLBACK_PROVIDER: document.getElementById('mcpWebsearchFallback').value || '',
+                EXA_API_KEY: document.getElementById('mcpWebsearchExaKey').value.trim(),
+                TAVILY_API_KEY: document.getElementById('mcpWebsearchTavilyKey').value.trim(),
+            },
+        };
+    } else if (name === 'codegraph') {
+        const cmd = document.getElementById('mcpCodegraphCommand').value.trim() || 'mcp/codegraph/bin/codegraph';
+        const argsText = document.getElementById('mcpCodegraphArgs').value;
+        const args = argsText.split('\n').map(s => s.trim()).filter(Boolean);
+        config = {
+            type: 'local',
+            command: cmd,
+            args: args.length ? args : ['serve', '--mcp'],
+        };
+    } else {
+        const cmd = (document.getElementById('mcpImageSearchCommand')?.value || '').trim() || 'python3';
+        const argsText = document.getElementById('mcpImageSearchArgs')?.value || '';
+        const args = argsText.split('\n').map(s => s.trim()).filter(Boolean);
+        config = {
+            type: 'local', command: cmd, args: args.length ? args : ['mcp/image_search_server.py'],
             env: {
                 IMAGE_PROVIDER: document.getElementById('mcpImageSearchProvider').value,
                 PEXELS_API_KEY: document.getElementById('mcpImageSearchPexelsKey').value,

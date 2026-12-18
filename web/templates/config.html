@@ -159,6 +159,14 @@
                     <label><input type="checkbox" id="mcpSearxngEnabled" onchange="onBuiltinMCPChange()"> <span data-i18n="config.mcp.enable">启用 SearXNG MCP 服务</span></label>
                 </div>
                 <div class="form-group">
+                    <label data-i18n="config.mcp.command">命令</label>
+                    <input type="text" id="mcpSearxngCommand" class="form-control" value="python3" placeholder="python3" readonly>
+                </div>
+                <div class="form-group">
+                    <label data-i18n="config.mcp.args">参数（每行一个）</label>
+                    <textarea id="mcpSearxngArgs" class="form-control" rows="2" placeholder="mcp/searxng_server.py" readonly></textarea>
+                </div>
+                <div class="form-group">
                     <label data-i18n="config.mcp.searxngUrl">SearXNG 地址</label>
                     <input type="text" id="mcpSearxngUrl" class="form-control" placeholder="http://localhost:8888">
                 </div>
@@ -178,6 +186,14 @@
                 <h4 style="margin-bottom:12px;" data-i18n="config.mcp.imageSearch">🖼️ 图片搜索（Pexels / Unsplash）</h4>
                 <div class="form-group">
                     <label><input type="checkbox" id="mcpImageSearchEnabled" onchange="onBuiltinMCPChange()"> <span data-i18n="config.mcp.enableImageSearch">启用图片搜索 MCP 服务</span></label>
+                </div>
+                <div class="form-group">
+                    <label data-i18n="config.mcp.command">命令</label>
+                    <input type="text" id="mcpImageSearchCommand" class="form-control" value="python3" placeholder="python3" readonly>
+                </div>
+                <div class="form-group">
+                    <label data-i18n="config.mcp.args">参数（每行一个）</label>
+                    <textarea id="mcpImageSearchArgs" class="form-control" rows="2" placeholder="mcp/image_search_server.py" readonly></textarea>
                 </div>
                 <div class="form-group">
                     <label data-i18n="config.mcp.provider">提供商</label>
@@ -213,16 +229,83 @@
                 </div>
                 <div class="form-group">
                     <label data-i18n="config.mcp.weatherCommand">启动命令</label>
-                    <input type="text" id="mcpWeatherCommand" class="form-control" value="python3" placeholder="python3">
+                    <input type="text" id="mcpWeatherCommand" class="form-control" value="python3" placeholder="python3" readonly>
                 </div>
                 <div class="form-group">
                     <label data-i18n="config.mcp.weatherArgs">启动参数（每行一个，不含 --port）</label>
-                    <textarea id="mcpWeatherArgs" class="form-control" rows="2" placeholder="mcp/weather_mcp.py"></textarea>
+                    <textarea id="mcpWeatherArgs" class="form-control" rows="2" placeholder="mcp/weather_mcp.py" readonly></textarea>
                 </div>
                 <div style="display:flex;gap:8px;margin-top:8px;">
                     <button class="btn btn-primary" onclick="saveBuiltinMCPWeather()" data-i18n="config.mcp.save">保存</button>
                     <button class="btn btn-outline" onclick="testBuiltinMCP('weather')" data-i18n="config.mcp.test">测试连接</button>
                     <span id="mcpWeatherTestResult" class="ml-2"></span>
+                </div>
+            </div>
+
+            <!-- Web Search -->
+            <div style="border:1px solid var(--border);border-radius:6px;padding:16px;margin-top:16px;">
+                <h4 style="margin-bottom:12px;" data-i18n="config.mcp.websearch">🔎 Web Search（Exa / Tavily）</h4>
+                <div class="form-group">
+                    <label><input type="checkbox" id="mcpWebsearchEnabled" onchange="onBuiltinMCPChange()"> <span data-i18n="config.mcp.enableWebsearch">启用 Web Search MCP 服务</span></label>
+                </div>
+                <div class="form-group">
+                    <label data-i18n="config.mcp.command">命令</label>
+                    <input type="text" id="mcpWebsearchCommand" class="form-control" value="python3" placeholder="python3" readonly>
+                </div>
+                <div class="form-group">
+                    <label data-i18n="config.mcp.args">参数（每行一个）</label>
+                    <textarea id="mcpWebsearchArgs" class="form-control" rows="2" placeholder="mcp/websearch/websearch_mcp.py" readonly></textarea>
+                </div>
+                <div class="form-row" style="display:flex;gap:12px;">
+                    <div class="form-group" style="flex:1;">
+                        <label data-i18n="config.mcp.websearchProvider">主提供商</label>
+                        <select id="mcpWebsearchProvider" class="form-control">
+                            <option value="exa">Exa</option>
+                            <option value="tavily">Tavily</option>
+                        </select>
+                    </div>
+                    <div class="form-group" style="flex:1;">
+                        <label data-i18n="config.mcp.websearchFallback">备用提供商</label>
+                        <select id="mcpWebsearchFallback" class="form-control">
+                            <option value="">（无）</option>
+                            <option value="exa">Exa</option>
+                            <option value="tavily">Tavily</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label data-i18n="config.mcp.exaApiKey">Exa API Key</label>
+                    <input type="password" id="mcpWebsearchExaKey" class="form-control" placeholder="Exa API Key">
+                </div>
+                <div class="form-group">
+                    <label data-i18n="config.mcp.tavilyApiKey">Tavily API Key</label>
+                    <input type="password" id="mcpWebsearchTavilyKey" class="form-control" placeholder="Tavily API Key">
+                </div>
+                <div style="display:flex;gap:8px;margin-top:8px;">
+                    <button class="btn btn-primary" onclick="saveBuiltinMCPWebsearch()" data-i18n="config.mcp.save">保存</button>
+                    <button class="btn btn-outline" onclick="testBuiltinMCP('websearch')" data-i18n="config.mcp.test">测试连接</button>
+                    <span id="mcpWebsearchTestResult" class="ml-2"></span>
+                </div>
+            </div>
+
+            <!-- CodeGraph -->
+            <div style="border:1px solid var(--border);border-radius:6px;padding:16px;margin-top:16px;">
+                <h4 style="margin-bottom:12px;" data-i18n="config.mcp.codegraph">🧠 CodeGraph 代码索引</h4>
+                <div class="form-group">
+                    <label><input type="checkbox" id="mcpCodegraphEnabled" onchange="onBuiltinMCPChange()"> <span data-i18n="config.mcp.enableCodegraph">启用 CodeGraph MCP 服务</span></label>
+                </div>
+                <div class="form-group">
+                    <label data-i18n="config.mcp.codegraphCommand">命令</label>
+                    <input type="text" id="mcpCodegraphCommand" class="form-control" value="mcp/codegraph/bin/codegraph" placeholder="mcp/codegraph/bin/codegraph" readonly>
+                </div>
+                <div class="form-group">
+                    <label data-i18n="config.mcp.codegraphArgs">参数（每行一个）</label>
+                    <textarea id="mcpCodegraphArgs" class="form-control" rows="2" placeholder="serve&#10;--mcp" readonly></textarea>
+                </div>
+                <div style="display:flex;gap:8px;margin-top:8px;">
+                    <button class="btn btn-primary" onclick="saveBuiltinMCPCodegraph()" data-i18n="config.mcp.save">保存</button>
+                    <button class="btn btn-outline" onclick="testBuiltinMCP('codegraph')" data-i18n="config.mcp.test">测试连接</button>
+                    <span id="mcpCodegraphTestResult" class="ml-2"></span>
                 </div>
             </div>
         </div>

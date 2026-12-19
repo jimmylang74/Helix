@@ -96,6 +96,10 @@ async function loadConfig() {
     document.getElementById('graphFinalizerTopP').value = numOr(finalizer.top_p, 0.9);
     onProviderChange();
 
+    // Thinking 强度（reasoning_effort）：全局 + 按通道覆盖
+    document.getElementById('llmReasoningEffort').value = llm.reasoning_effort || '';
+    loadReasoningEffortChannels(llm.reasoning_effort_by_channel || {});
+
     // Server
     document.getElementById('servicePort').value = server.rpc_port || 11555;
     document.getElementById('adminPort').value = server.admin_port || 11556;
@@ -161,6 +165,8 @@ function getLLMConfig() {
         max_graph_updates: parseInt(document.getElementById('llmMaxGraphUpdates').value) || 5,
         max_node_iterations: parseInt(document.getElementById('llmMaxNodeIterations').value) || 3,
         planning_max_ask_rounds: llmExtraConfig.planning_max_ask_rounds || 5,
+        reasoning_effort: document.getElementById('llmReasoningEffort').value || '',
+        reasoning_effort_by_channel: getReasoningEffortChannelOverrides(),
         graph: {
             planning: {
                 temperature: numOr(document.getElementById('graphPlanningTemp').value, 0.2),
@@ -209,6 +215,51 @@ function showSamplingHelp() {
 
 function closeSamplingHelp() {
     document.getElementById('samplingHelpModal').style.display = 'none';
+}
+
+// ── Thinking 强度（reasoning_effort）：按通道覆盖表 ──────────────
+
+const REASONING_EFFORT_VALUES = ['none', 'low', 'high', 'xhigh'];
+let reasoningEffortChannelsCache = [];
+
+async function loadReasoningEffortChannels(overrides) {
+    const tbody = document.getElementById('reasoningEffortChannelTable');
+    if (!tbody) return;
+    const result = await apiCall('channels.list');
+    if (!result.success || !result.channels) {
+        tbody.innerHTML = '<tr><td colspan="2" class="text-center text-muted">' + __('config.llm.channelLoadFailed') + '</td></tr>';
+        return;
+    }
+    reasoningEffortChannelsCache = result.channels;
+    renderReasoningEffortChannels(overrides || {});
+}
+
+function renderReasoningEffortChannels(overrides) {
+    const tbody = document.getElementById('reasoningEffortChannelTable');
+    if (!tbody) return;
+    if (!reasoningEffortChannelsCache.length) {
+        tbody.innerHTML = '<tr><td colspan="2" class="text-center text-muted">' + __('config.llm.noChannels') + '</td></tr>';
+        return;
+    }
+    tbody.innerHTML = reasoningEffortChannelsCache.map(ch => {
+        const current = overrides[ch.id] || '';
+        const options = ['', ...REASONING_EFFORT_VALUES].map(v => {
+            const label = v === '' ? __('config.llm.effortUnset') : v;
+            return `<option value="${v}"${v === current ? ' selected' : ''}>${label}</option>`;
+        }).join('');
+        return `<tr>
+            <td>${ch.label || ch.id} <code class="text-muted">(${ch.id})</code></td>
+            <td><select class="form-control reasoning-effort-channel" data-channel="${ch.id}" style="max-width:200px;">${options}</select></td>
+        </tr>`;
+    }).join('');
+}
+
+function getReasoningEffortChannelOverrides() {
+    const overrides = {};
+    document.querySelectorAll('#reasoningEffortChannelTable select.reasoning-effort-channel').forEach(sel => {
+        if (sel.value) overrides[sel.dataset.channel] = sel.value;
+    });
+    return overrides;
 }
 
 // ============================================================

@@ -251,7 +251,10 @@ def build_channel_runtime(
     ctype = channel.channel_type
     log_info(f"[{ctype}] Building channel runtime (private orchestrator + tools)...")
 
-    llm_backend = AIEngineBackend(log_file=resolve_channel_log_file(ctype))
+    llm_backend = AIEngineBackend(
+        log_file=resolve_channel_log_file(ctype),
+        channel_type=ctype,
+    )
     event_sink = _build_event_sink(ctype)
     broker = UserQuestionBroker()
     intent_provider = IntentStore()

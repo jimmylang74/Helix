@@ -370,6 +370,7 @@ function handleStreamEvent(event) {
                 model: event.model || '',
                 temperature: event.temperature,
                 top_p: event.top_p,
+                reasoning_effort: event.reasoning_effort || '',
                 system_prompt: event.system_prompt || '',
                 user_message: event.user_message || '',
             });
@@ -968,7 +969,10 @@ function addLlmLogEntry(entry) {
                 const samplingParams = (entry.temperature !== undefined && entry.top_p !== undefined)
                     ? ` <span class="llm-log-sending-params">(Temperature=${escapeHtml(entry.temperature)}, Top_p=${escapeHtml(entry.top_p)})</span>`
                     : '';
-                div.innerHTML = `<span class="llm-log-sending-label">📤 Sending to LLM:</span> <span class="llm-log-sending-model">${escapeHtml(entry.provider)}/${escapeHtml(entry.model)}</span>${samplingParams}<br>`;
+                const reasoningParam = entry.reasoning_effort
+                    ? ` <span class="llm-log-sending-params">(Reasoning=${escapeHtml(entry.reasoning_effort)})</span>`
+                    : '';
+                div.innerHTML = `<span class="llm-log-sending-label">📤 Sending to LLM:</span> <span class="llm-log-sending-model">${escapeHtml(entry.provider)}/${escapeHtml(entry.model)}</span>${samplingParams}${reasoningParam}<br>`;
                 if (entry.system_prompt) {
                     const spDiv = document.createElement('div');
                     spDiv.className = 'llm-log-sending-detail';

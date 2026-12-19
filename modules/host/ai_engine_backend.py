@@ -92,10 +92,20 @@ class AIEngineBackend(LLMBackend):
     原 LLMClient；重命名以体现其 Host 侧 LLMBackend 适配器角色。
     """
 
-    def __init__(self, log_file: Optional[str] = None):
-        """log_file 为通道级覆盖项；None 时回退 Helix.run.json 的 llm.log_file。"""
+    def __init__(
+        self,
+        log_file: Optional[str] = None,
+        channel_type: Optional[str] = None,
+    ):
+        """log_file 为通道级覆盖项；None 时回退 Helix.run.json 的 llm.log_file。
+
+        channel_type 标识所属通道（web/wechat/cron/thinking）：用于解析
+        llm.reasoning_effort_by_channel 的通道级 Thinking 强度覆盖；
+        None 时（如 llm.test 连接测试）仅使用全局 llm.reasoning_effort。
+        """
         self.config = ConfigManager()
         self._provider = self.config.get("llm.provider", "ollama_native")
+        self._channel_type = channel_type
         self._explicit_log_file = log_file
         self._log_file = log_file or self._resolve_log_path()
         log_info(f"LLM client initialized: provider={self._provider} (via ai_engine)")
@@ -220,6 +230,21 @@ class AIEngineBackend(LLMBackend):
             log_file = project_path(log_file)
         return log_file
 
+    def _resolve_reasoning_effort(self) -> Optional[str]:
+        """解析本通道的 Thinking 强度（reasoning_effort）。
+
+        优先级：通道覆盖 llm.reasoning_effort_by_channel.<channel_type>
+        → 全局 llm.reasoning_effort。未设置（空）返回 None —— 此时
+        调用 LLM 完全不传 reasoning_effort 参数，由模型默认行为决定。
+        """
+        if self._channel_type:
+            overrides = self.config.get("llm.reasoning_effort_by_channel", {}) or {}
+            value = overrides.get(self._channel_type)
+            if value:
+                return str(value)
+        value = self.config.get("llm.reasoning_effort", "")
+        return str(value) if value else None
+
     def _build_engine_args(
         self,
         text: str,
@@ -246,6 +271,7 @@ class AIEngineBackend(LLMBackend):
                 top_p if top_p is not None
                 else llm_config.get("top_p", 0.9)
             ),
+            reasoning_effort=self._resolve_reasoning_effort(),
             system_prompt_file=None,
             system_prompt=system_prompt,
             user_prompt_file=None,
@@ -318,6 +344,7 @@ class AIEngineBackend(LLMBackend):
                 "model": args.model,
                 "temperature": args.temperature,
                 "top_p": args.top_p,
+                "reasoning_effort": getattr(args, "reasoning_effort", None),
                 "system_prompt": system_prompt or "",
                 "user_message": text,
             })

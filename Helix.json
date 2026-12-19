@@ -23,6 +23,8 @@
     "max_graph_updates": 5,
     "max_node_iterations": 3,
     "planning_max_ask_rounds": 5,
+    "reasoning_effort": "",
+    "reasoning_effort_by_channel": {},
     "graph": {
       "planning": {
         "temperature": 0.2,

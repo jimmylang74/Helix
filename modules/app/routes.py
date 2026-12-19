@@ -627,6 +627,22 @@ def _thinking_status(params):
     }
 
 
+# ---- Channels（通道列表，供按通道配置 UI 动态渲染）----
+
+def _channels_list(params):
+    """返回全部已注册通道（id + 显示名），如 LLM 配置的按通道 Thinking 强度覆盖。"""
+    if _channel_manager is None:
+        raise RuntimeError("ChannelManager not configured")
+    channels = []
+    for ch in _channel_manager.channels():
+        try:
+            label = ch.get_status().display_name or ch.channel_type
+        except Exception:
+            label = ch.channel_type
+        channels.append({"id": ch.channel_type, "label": label})
+    return {"success": True, "channels": channels}
+
+
 # ============================================================
 # Dispatch table: JSON-RPC method → handler function
 # ============================================================
@@ -676,6 +692,8 @@ METHODS = {
     "thinking.config.save":  _thinking_config_save,
     "thinking.events":       _thinking_events,
     "thinking.status":       _thinking_status,
+    # Channels（通道列表）
+    "channels.list":         _channels_list,
 }
 
 try:

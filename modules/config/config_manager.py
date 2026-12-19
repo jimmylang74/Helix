@@ -83,6 +83,15 @@ class ConfigManager:
                 if isinstance(server_cfg, dict) and "proxy" not in server_cfg:
                     server_cfg["proxy"] = self._defaults()["server"]["proxy"]
                     changed = True
+                # Migrate: llm 新增的 Thinking 强度字段缺失时补默认值
+                # （""=不设置 reasoning_effort；通道覆盖表默认空）
+                llm_cfg = self._data.get("llm")
+                if isinstance(llm_cfg, dict):
+                    llm_defaults = self._defaults()["llm"]
+                    for field in ("reasoning_effort", "reasoning_effort_by_channel"):
+                        if field not in llm_cfg:
+                            llm_cfg[field] = llm_defaults[field]
+                            changed = True
                 intents = self._data.get("intents")
                 if isinstance(intents, dict) and "generic" in intents:
                     del intents["generic"]
@@ -171,6 +180,10 @@ class ConfigManager:
                 "planning_max_ask_rounds": 5,
                 "temperature": 0.2,
                 "top_p": 0.9,
+                # Thinking 强度（reasoning_effort）：全局 ""=不设置（不传该参数）；
+                # none/low/high/xhigh；*_by_channel 为通道级覆盖（非空优先）
+                "reasoning_effort": "",
+                "reasoning_effort_by_channel": {},
                 "graph": {
                     "planning": {"temperature": 0.2, "top_p": 0.9},
                     "execution": {"temperature": 0.0, "top_p": 1.0},

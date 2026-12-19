@@ -112,6 +112,36 @@
         </div>
     </div>
     <div class="card">
+        <div class="card-header"><h3 data-i18n="config.llm.thinkingTitle">Thinking 强度参数</h3></div>
+        <div class="card-body">
+            <small class="text-muted" style="display:block;margin-bottom:16px;padding:8px 12px;background:var(--bg-secondary,#f8f9fa);border-radius:6px;" data-i18n="config.llm.thinkingHint">设置 Thinking 强度会影响模型的思考深度和结果偏差。对于简单查询任务，可选择 none 关闭思考输出，以缩短模型节点调用的耗时。</small>
+            <div class="form-group">
+                <label data-i18n="config.llm.thinkingGlobal">全局强度设置</label>
+                <select id="llmReasoningEffort" class="form-control" style="max-width:360px;">
+                    <option value="" data-i18n="config.llm.effortUnset">（不设置）</option>
+                    <option value="none" data-i18n="config.llm.effortNone">none — 关闭 Thinking 输出，快速调用 LLM</option>
+                    <option value="low" data-i18n="config.llm.effortLow">low — 低强度 Thinking 输出</option>
+                    <option value="high" data-i18n="config.llm.effortHigh">high — 高强度 Thinking 输出</option>
+                    <option value="xhigh" data-i18n="config.llm.effortXhigh">xhigh — 特别高强度 Thinking 输出</option>
+                </select>
+                <small class="text-muted" data-i18n="config.llm.thinkingGlobalHint">对全局所有 LLM 调用有效，除非特定通道有覆盖设置。不设置时不传 reasoning_effort 参数，由模型默认行为决定。</small>
+            </div>
+            <h4 style="margin:16px 0 8px;" data-i18n="config.llm.thinkingChannelTitle">特定通道的强度设置</h4>
+            <table class="table">
+                <thead>
+                    <tr>
+                        <th data-i18n="config.llm.channelCol">通道</th>
+                        <th data-i18n="config.llm.effortCol">强度设置</th>
+                    </tr>
+                </thead>
+                <tbody id="reasoningEffortChannelTable">
+                    <tr><td colspan="2" class="text-center" data-i18n="common.loading">加载中...</td></tr>
+                </tbody>
+            </table>
+            <small class="text-muted" data-i18n="config.llm.thinkingChannelHint">通道设置非空时覆盖全局设置；选择（不设置）则跟随全局强度。</small>
+        </div>
+    </div>
+    <div class="card">
         <div class="card-body">
             <button class="btn btn-primary" onclick="saveLLMConfig()" data-i18n="config.llm.save">保存 LLM 配置</button>
             <button class="btn btn-outline" onclick="testLLM()" data-i18n="config.llm.test">测试连接</button>

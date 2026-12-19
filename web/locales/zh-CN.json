@@ -337,6 +337,7 @@
   "qt.outputTokens": "输出 token",
   "qt.currentTotal": "当前/总计",
   "qt.tokenizer": "分词器",
+  "qt.elapsed": "耗时",
   "qt.clearSession": "清除上下文",
   "qt.confirmClearSession": "确认清除当前会话上下文？之前的所有对话将归档为历史。",
   "qt.sessionCleared": "会话上下文已清除",

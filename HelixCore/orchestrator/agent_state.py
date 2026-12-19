@@ -2,6 +2,7 @@
 Agent State — minimal state dict for the three-phase DAG orchestrator.
 """
 
+import time
 from typing import Any, Dict, List, Optional, TypedDict
 
 
@@ -11,6 +12,9 @@ class AgentState(TypedDict, total=False):
     intent_type: str  # 配置中注册的意图 ID（generic 为固定兜底）
     request_id: str
     forced_intent: str
+
+    # 请求开始时刻（epoch 秒）：状态流快照据此计算 elapsed_ms 供前端耗时统计
+    started_at: float
 
     # 外部上下文注入（Thinking 画像/日期时间/地点等 host 预渲染文本）
     context_injections: Dict[str, str]
@@ -40,6 +44,7 @@ def create_initial_state(user_request: str, request_id: str) -> AgentState:
         "user_request": user_request,
         "intent_type": "",
         "request_id": request_id,
+        "started_at": time.time(),
 
         "urls_to_fetch": [],
         "fetched_content": [],

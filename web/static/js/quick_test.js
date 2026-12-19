@@ -17,12 +17,22 @@ let statusEventSource = null;
 let logCursor = 0;
 let statusCursor = 0;
 
+// ── 任务耗时统计 ─────────────────────────────────────────────
+// 计时基准：durationBaseMs + (Date.now() - durationBaseAt)。
+// 提交时以本地时间起算；状态流的 elapsed_ms（服务器侧计时）到达后重同步，
+// 避免前后端时钟偏差；任务完成（含失败）时冻结为最终耗时。
+let durationTimer = null;
+let durationBaseMs = 0;
+let durationBaseAt = 0;
+let durationStartedAtLocal = null;  // 本地提交时刻（ms），随 sessionStorage 持久化供页面导航后恢复
+
 function saveState() {
     const data = {
         requestId: currentRequestId,
         requestType: document.getElementById('requestType')?.value || 'auto',
         requestInput: document.getElementById('requestInput')?.value || '',
         isProcessing,
+        startedAt: durationStartedAtLocal,
     };
     try { sessionStorage.setItem(STORAGE_KEY, JSON.stringify(data)); } catch (_) {}
 }
@@ -148,6 +158,10 @@ async function restoreFromStorage() {
         setProcessing(true);
         updateStatus('processing');
         clearFinalResult();
+        // 恢复耗时计时：先以本地保存的提交时刻起算，状态流重连后由服务器
+        // elapsed_ms 重同步基准（SSE 从 cursor 重放缓冲事件）
+        durationStartedAtLocal = saved.startedAt || null;
+        if (durationStartedAtLocal) beginDurationFromLocal();
         startStatusStream(saved.requestId);
         startLlmStream(saved.requestId);
     }
@@ -178,6 +192,10 @@ function setupTestForm() {
         clearLlmLog();
         clearFinalResult();
         resetTokenUsage();
+        // 耗时统计：从提交时刻起算，状态流的 elapsed_ms 到达后重同步基准
+        resetDuration();
+        durationStartedAtLocal = Date.now();
+        beginDurationFromLocal();
 
         try {
             await submitWithStreaming(requestType, requestInput);
@@ -185,6 +203,7 @@ function setupTestForm() {
             stopStatusStream();
             setProcessing(false);
             updateStatus('error');
+            resetDuration();
             showToast(`${__('qt.failure')}: ${error.message}`, 'error');
         } finally {
             saveState();
@@ -206,6 +225,7 @@ function setupTestForm() {
         clearFinalResult(__('qt.waitingResult'));
         clearLlmLog();
         resetTokenUsage();
+        resetDuration();
         currentRequestId = null;
         clearState();
     });
@@ -549,6 +569,9 @@ function handleStatusEvent(state) {
     updateTokenUsage(state.token_usage);
     renderTaskGraph(state);
 
+    // 服务器侧耗时重同步计时基准（elapsed_ms 由状态流快照携带）
+    if (state.elapsed_ms !== undefined) syncDurationBaseline(state.elapsed_ms);
+
     // 节点完成时，将节点执行结果实时追加到最终结果窗口（累积式，后续内容不覆盖先到的结果）
     if (state.node_result && state.node_result.response) {
         appendNodeResult(state.node_result);
@@ -559,12 +582,14 @@ function handleStatusEvent(state) {
         stopStatusStream();
         setProcessing(false);
         updateStatus('success');
+        finalizeDuration(state.elapsed_ms);
         saveState();
         autoSaveLlmLog();
     } else if (state.error) {
         stopStatusStream();
         setProcessing(false);
         updateStatus('error');
+        finalizeDuration(state.elapsed_ms);
         saveState();
         autoSaveLlmLog();
     }
@@ -575,6 +600,7 @@ function handleStatusEvent(state) {
             stopStatusStream();
             setProcessing(false);
             updateStatus('success');
+            finalizeDuration(state.elapsed_ms);
             saveState();
         }
         appendTaskCompleteMessage(state.request_id);
@@ -683,6 +709,81 @@ function resetTokenUsage() {
     if (inEl) inEl.textContent = '0/0';
     if (outEl) outEl.textContent = '0/0';
     if (tzEl) tzEl.textContent = '-';
+}
+
+// ========== Task Duration（任务耗时统计）==========
+
+function formatDuration(ms) {
+    if (ms === null || ms === undefined || isNaN(ms) || ms < 0) return '-';
+    // 0.1 秒精度；≥60s 先取整秒再拆分，避免 "59m 60s" 类舍入边界
+    const sec = Math.round(ms / 100) / 10;
+    if (sec < 60) return sec.toFixed(1) + 's';
+    const totalSec = Math.round(sec);
+    const min = Math.floor(totalSec / 60);
+    if (min < 60) return `${min}m ${totalSec % 60}s`;
+    const hr = Math.floor(min / 60);
+    return `${hr}h ${min % 60}m`;
+}
+
+function renderDuration(ms) {
+    const el = document.getElementById('taskDuration');
+    if (el) el.textContent = formatDuration(ms);
+}
+
+function currentDurationMs() {
+    if (!durationBaseAt) return null;
+    return durationBaseMs + (Date.now() - durationBaseAt);
+}
+
+function tickDuration() {
+    const ms = currentDurationMs();
+    if (ms !== null) renderDuration(ms);
+}
+
+function startDurationTimer() {
+    stopDurationTimer();
+    if (!durationBaseAt) return;
+    tickDuration();
+    durationTimer = setInterval(tickDuration, 1000);
+}
+
+function stopDurationTimer() {
+    if (durationTimer) {
+        clearInterval(durationTimer);
+        durationTimer = null;
+    }
+}
+
+// 提交请求时调用：以本地当前时刻为零点起算
+function beginDurationFromLocal() {
+    durationBaseMs = 0;
+    durationBaseAt = Date.now();
+    startDurationTimer();
+}
+
+// 状态流 elapsed_ms（服务器侧计时）到达时重同步基准，消除前后端时钟偏差
+function syncDurationBaseline(elapsedMs) {
+    if (typeof elapsedMs !== 'number' || isNaN(elapsedMs)) return;
+    durationBaseMs = elapsedMs;
+    durationBaseAt = Date.now();
+    tickDuration();
+}
+
+// 任务结束（成功/失败）时冻结显示：优先用事件携带的 elapsed_ms，否则按当前基准推算
+function finalizeDuration(elapsedMs) {
+    stopDurationTimer();
+    const ms = (typeof elapsedMs === 'number' && !isNaN(elapsedMs))
+        ? elapsedMs
+        : currentDurationMs();
+    if (ms !== null) renderDuration(ms);
+}
+
+function resetDuration() {
+    stopDurationTimer();
+    durationBaseMs = 0;
+    durationBaseAt = 0;
+    durationStartedAtLocal = null;
+    renderDuration(null);
 }
 
 // ========== Final Result ==========

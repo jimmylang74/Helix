@@ -337,6 +337,7 @@
   "qt.outputTokens": "Output tokens",
   "qt.currentTotal": "current/total",
   "qt.tokenizer": "Tokenizer",
+  "qt.elapsed": "Elapsed",
   "qt.clearSession": "Clear Context",
   "qt.confirmClearSession": "Clear current session context? All previous conversations will be archived.",
   "qt.sessionCleared": "Session context cleared",

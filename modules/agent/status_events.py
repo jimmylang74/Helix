@@ -13,6 +13,7 @@ to real-time queue consumption.
 import json
 import queue
 import threading
+import time
 from collections import deque
 from typing import Any, Dict, Generator, List, Optional
 
@@ -74,6 +75,14 @@ def emit(request_id: str, state: Dict[str, Any],
         "token_usage": state.get("token_usage"),
         "completed": completed,
     }
+    # 请求耗时（毫秒）：由状态中的 started_at（编排器创建状态时记录）实时计算，
+    # 供前端快速测试页的耗时统计使用
+    started_at = state.get("started_at")
+    if started_at:
+        try:
+            snapshot["elapsed_ms"] = int((time.time() - float(started_at)) * 1000)
+        except (TypeError, ValueError):
+            pass
     if graph_nodes is not None:
         snapshot["task_graph_nodes"] = graph_nodes
     if node_result is not None:

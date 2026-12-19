@@ -67,6 +67,8 @@
   "config.llm.maxInputTokensHint": "Max input tokens for LLM prompt (default 32768)",
   "config.llm.maxGraphUpdates": "Max Graph Updates",
   "config.llm.maxGraphUpdatesHint": "Max dynamic task graph updates (default 5)",
+  "config.llm.maxNodeIterations": "Max Node Iterations",
+  "config.llm.maxNodeIterationsHint": "Max LLM iterations per node before finalizing with available results (default 3)",
   "config.llm.logTitle": "LLM Interaction Logs",
   "config.llm.refreshLog": "Refresh",
   "config.llm.noLogs": "No logs available",

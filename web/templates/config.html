@@ -68,6 +68,11 @@
                     <input type="number" id="llmMaxGraphUpdates" class="form-control" min="1" max="100" value="5">
                     <small class="text-muted" data-i18n="config.llm.maxGraphUpdatesHint">任务图最大动态更新次数（默认 5）</small>
                 </div>
+                <div class="form-group" style="flex:1;">
+                    <label data-i18n="config.llm.maxNodeIterations">单节点最大迭代次数</label>
+                    <input type="number" id="llmMaxNodeIterations" class="form-control" min="1" max="20" value="3">
+                    <small class="text-muted" data-i18n="config.llm.maxNodeIterationsHint">节点最多 LLM 迭代轮数，超出后基于已有结果收尾（默认 3）</small>
+                </div>
             </div>
         </div>
     </div>

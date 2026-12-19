@@ -1,9 +1,15 @@
 """Tests for node LLM response parsing and the node JSON output contract."""
 
-from HelixCore.orchestrator.orchestrator import parse_node_llm_response
+from HelixCore.orchestrator.orchestrator import (
+    _summarize_node_results,
+    parse_node_llm_response,
+)
+from HelixCore.orchestrator.config import AgentConfig
 from HelixCore.prompts.task_graph_prompts import (
     COMMON_JSON_CONTRACT,
+    NODE_JSON_CONTRACT,
     NODE_TOOLS_HEADING,
+    USER_PROMPT_NODE_EXECUTION,
 )
 
 
@@ -111,11 +117,65 @@ def test_invalid_content_returns_parse_error():
     assert parsed.get("__raw_response__") == "这不是 JSON，也没有任何协议字段。"
 
 
+def test_missing_control_fields_with_response_is_normalized_as_complete():
+    content = (
+        '{"reason": "已检索完毕", '
+        '"response": "已确认 2026-12-19 有 3 条科技热点"}'
+    )
+    parsed = parse_node_llm_response(content)
+    assert parsed.get("__parse_error__") is None
+    assert parsed["node_complete"] is True
+    assert parsed["tools"] == []
+    assert parsed["need_update_node"] is False
+    assert parsed["task_graph_nodes"] == []
+    assert "3 条科技热点" in parsed["response"]
+
+
+def test_tools_only_without_node_complete_is_accepted_for_execution():
+    # `tools` 本身已是协议控制字段，orchestrator 会直接执行工具并进入下一轮。
+    content = (
+        '{"reason": "继续检索", '
+        '"tools": [{"name": "web_search", "arguments": {"query": "abc"}}]}'
+    )
+    parsed = parse_node_llm_response(content)
+    assert parsed.get("__parse_error__") is None
+    assert parsed["tools"][0]["name"] == "web_search"
+
+
+def test_reason_only_without_response_or_tools_still_fails():
+    parsed = parse_node_llm_response('{"reason": "只有分析，没有结论"}')
+    assert parsed.get("__parse_error__") is True
+    assert parsed.get("__raw_response__") == '{"reason": "只有分析，没有结论"}'
+
+
 def test_json_contract_forbids_unescaped_quotes():
     assert "双引号必须写成" in COMMON_JSON_CONTRACT
     assert '\\"' in COMMON_JSON_CONTRACT
 
 
+def test_node_contract_adds_control_fields_without_leaking_to_common():
+    assert "node_complete" in NODE_JSON_CONTRACT
+    assert "node_complete" not in COMMON_JSON_CONTRACT
+
+
 def test_node_tools_heading_matches_tools_field():
     assert '"tools"' in NODE_TOOLS_HEADING
     assert "tool_calls" not in NODE_TOOLS_HEADING
+
+
+def test_node_execution_prompt_exposes_iteration_budget():
+    assert "{node_iteration}" in USER_PROMPT_NODE_EXECUTION
+
+
+def test_agent_config_has_node_iteration_limit():
+    assert AgentConfig().max_node_iterations == 3
+
+
+def test_summarize_node_results_truncates_long_tool_output():
+    node = type("Node", (), {
+        "response": "",
+        "tool_results": [{"tool": "web_search", "result": "x" * 2000}],
+    })()
+    summary = _summarize_node_results(node, limit=100)
+    assert "迭代预算用尽" in summary
+    assert len(summary) <= 120

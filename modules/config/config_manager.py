@@ -167,6 +167,7 @@ class ConfigManager:
                 "log_file": "llm_engine.log",
                 "max_input_tokens": 32768,
                 "max_graph_updates": 5,
+                "max_node_iterations": 3,
                 "planning_max_ask_rounds": 5,
                 "temperature": 0.2,
                 "top_p": 0.9,

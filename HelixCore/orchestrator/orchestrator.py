@@ -37,6 +37,7 @@ from HelixCore.prompts.task_graph_prompts import (
     build_intent_enum,
     GENERIC_INTENT_ID,
     COMMON_JSON_CONTRACT,
+    NODE_JSON_CONTRACT,
 )
 from HelixCore.prompts.thinking_prompts import (
     THINKING_INTENT_ID,
@@ -256,10 +257,58 @@ def _parse_tolerant_json_object(text: str) -> Optional[Dict[str, Any]]:
             i = next_idx
 
 
+def _normalize_node_protocol(parsed: Any) -> Any:
+    """补齐模型漏写的节点控制字段，避免整轮重新生成长响应。
+
+    仅处理“已经是 JSON 对象、但三个控制字段全缺”的情况：
+    - 有 response：视为节点已完成（node_complete=true）
+    - 无 response/tools：原样返回，交给上层判为解析失败
+    含 `tools` 的响应本身已带控制字段，不在此归一化。
+    """
+    if not isinstance(parsed, dict) or _has_node_protocol_keys(parsed):
+        return parsed
+
+    response = parsed.get("response")
+    tools = parsed.get("tools")
+    if not isinstance(response, str):
+        response = ""
+    if not isinstance(tools, list):
+        tools = []
+    if not response and not tools:
+        return parsed
+
+    normalized = dict(parsed)
+    normalized["response"] = response
+    normalized["tools"] = tools
+    normalized["node_complete"] = bool(response) and not bool(tools)
+    normalized["need_update_node"] = False
+    graph_nodes = normalized.get("task_graph_nodes")
+    normalized["task_graph_nodes"] = graph_nodes if isinstance(graph_nodes, list) else []
+    return normalized
+
+
 def _has_node_protocol_keys(parsed: Any) -> bool:
     return isinstance(parsed, dict) and any(
         key in parsed for key in _NODE_PROTOCOL_CONTROL_KEYS
     )
+
+
+def _summarize_node_results(node: Any, limit: int = 800) -> str:
+    """节点迭代预算用尽时，基于已有 response/tool_results 生成收尾摘要。"""
+    parts: List[str] = []
+    existing = getattr(node, "response", "") or ""
+    if isinstance(existing, str) and existing.strip():
+        parts.append(existing.strip())
+    for tool_result in getattr(node, "tool_results", []) or []:
+        text = str(tool_result.get("result", "") or "").strip()
+        if not text:
+            continue
+        name = tool_result.get("tool", "tool")
+        parts.append(f"[{name}] {text}")
+    summary = "\n".join(parts)
+    if len(summary) > limit:
+        summary = summary[:limit].rstrip() + "\n…（迭代预算用尽，输出已截断）"
+    return summary
 
 
 def _try_strict_json_object(text: str) -> Optional[Dict[str, Any]]:
@@ -285,7 +334,7 @@ def _try_repaired_json_object(text: str) -> Optional[Dict[str, Any]]:
 def parse_node_llm_response(content: str) -> Dict[str, Any]:
     """解析节点执行阶段的 LLM 响应。
 
-    顺序：严格 JSON → json_repair → 顶层字段容错解析。
+    顺序：严格 JSON → json_repair → 顶层字段容错解析；每轮后补齐漏写的控制字段。
     json_repair 可能把「字符串内裸双引号」截断成残缺 dict（只剩 reason/date），
     因此只有包含节点协议控制字段的结果才会被采纳。
     """
@@ -294,17 +343,14 @@ def parse_node_llm_response(content: str) -> Dict[str, Any]:
         return {}
     cleaned = _strip_markdown_fences(text)
 
-    parsed = _try_strict_json_object(cleaned)
-    if _has_node_protocol_keys(parsed):
-        return parsed
-
-    parsed = _try_repaired_json_object(cleaned)
-    if _has_node_protocol_keys(parsed):
-        return parsed
-
-    parsed = _parse_tolerant_json_object(cleaned)
-    if _has_node_protocol_keys(parsed):
-        return parsed
+    for parser in (
+        _try_strict_json_object,
+        _try_repaired_json_object,
+        _parse_tolerant_json_object,
+    ):
+        parsed = _normalize_node_protocol(parser(cleaned))
+        if _has_node_protocol_keys(parsed):
+            return parsed
 
     return {_PARSE_ERROR_KEY: True, _PARSE_ERROR_RAW_KEY: content}
 
@@ -758,6 +804,7 @@ class AgentOrchestrator:
             state["intent_type"], intents_cfg, tools=tool_definitions
         )
         execution_sampling = self._config.get_graph_sampling("execution")
+        max_iterations = max(1, int(self._config.max_node_iterations))
 
         # 重置节点的 conversation history
         node.node_conversation_history = []
@@ -793,10 +840,44 @@ class AgentOrchestrator:
             if not graph:
                 break
 
+            # 节点迭代硬上限：避免“再核实一轮”无限延长任务。
+            if iteration > max_iterations:
+                summary = _summarize_node_results(node)
+                if summary:
+                    self._log.warning(
+                        f"Node {node.id}: iteration budget ({max_iterations}) exhausted, "
+                        "finalizing with available results"
+                    )
+                    node.reason = "节点迭代预算用尽，基于已获取结果收尾"
+                    graph.set_node_done(node.id, summary)
+                    self._event_sink.emit(
+                        request_id,
+                        state,
+                        graph_nodes=graph.to_dict_list(),
+                        node_result={
+                            "node_id": node.id,
+                            "node_title": node.title,
+                            "response": summary,
+                        },
+                    )
+                else:
+                    err = (
+                        f"Node {node.id}: iteration budget ({max_iterations}) "
+                        "exhausted without any result"
+                    )
+                    self._log.error(err)
+                    graph.set_node_failed(node.id, err)
+                break
+
             # 构造 prompt
             graph_state_str = graph.get_graph_state_string(node.id)
             conv = self._format_node_conversation(node)
             tool_results_str = self._format_tool_results(node)
+            node_iteration_str = (
+                f"- Current iteration: {iteration} / {max_iterations}\n"
+                f"- Remaining iterations: {max(0, max_iterations - iteration)}\n"
+                "- 到达上限前必须收尾；禁止以“再核实一轮”为由继续调用工具"
+            )
 
             user_prompt = USER_PROMPT_NODE_EXECUTION.format(
                 user_request=state["user_request"],
@@ -806,7 +887,8 @@ class AgentOrchestrator:
                 tool_results=tool_results_str,
                 conversation_history=conv,
                 graph_state=graph_state_str,
-                json_contract=COMMON_JSON_CONTRACT,
+                node_iteration=node_iteration_str,
+                json_contract=NODE_JSON_CONTRACT,
             )
 
             # 检查 token 预算：system_prompt（含可用工具段）+ 完整 user_prompt
@@ -872,13 +954,16 @@ class AgentOrchestrator:
                         f"(len={len(raw)}), retrying "
                         f"({parse_retry_count}/{_MAX_JSON_PARSE_RETRIES})"
                     )
+                    preview = raw[:500].replace("\n", " ")
                     node.node_conversation_history.append({
                         "role": "user",
                         "content": (
-                            "上一条回复不是合法 JSON，系统无法解析。"
-                            "请严格按 JSON 输出契约重新返回一个 JSON 对象："
-                            "不要使用 markdown 代码块；字符串内引用 JSON/代码时，"
-                            "双引号必须转义为 \\\"。"
+                            "上一条响应无法解析为合法节点 JSON，系统无法确认节点是否完成。"
+                            f"已提取到的 response 前 500 字：{preview}\n"
+                            "请只返回一个最小 JSON 对象，包含 "
+                            '{"node_complete": true/false, "tools": [], '
+                            '"need_update_node": false, "response": "..."}，'
+                            "不要重复长文，不要输出 reason。"
                         ),
                     })
                     continue

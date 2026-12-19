@@ -67,6 +67,8 @@
   "config.llm.maxInputTokensHint": "LLM prompt 最大输入 token 数（默认 32768）",
   "config.llm.maxGraphUpdates": "最大图更新次数",
   "config.llm.maxGraphUpdatesHint": "任务图最大动态更新次数（默认 5）",
+  "config.llm.maxNodeIterations": "单节点最大迭代次数",
+  "config.llm.maxNodeIterationsHint": "节点最多 LLM 迭代轮数，超出后基于已有结果收尾（默认 3）",
   "config.llm.logTitle": "LLM 交互日志",
   "config.llm.refreshLog": "刷新",
   "config.llm.noLogs": "暂无日志",

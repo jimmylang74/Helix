@@ -34,6 +34,15 @@ from modules.events.base import EventBase
 from modules.utils.logger import log_debug, log_error, log_info, log_tool_call, log_warning
 
 
+# 定时任务专属执行预算：只作用于 cron agent 任务，避免全局提示词改动影响其他通道。
+_CRON_AGENT_BUDGET_PREFIX = (
+    "[定时任务执行预算] 总节点≤3；每个采集节点最多核实3条关键事实；"
+    "response≤1000字且≤10条要点，每条写「事实+日期+来源」；"
+    "节点执行响应必须同时携带 node_complete/tools/need_update_node/task_graph_nodes 控制字段；"
+    "信息足够即收尾，禁止以“再核实一轮”为由继续调用工具。\n"
+)
+
+
 def format_result_message(record: Dict[str, Any], max_output: int = 5000) -> str:
     """把一条 cron 运行结果格式化为适合 IM 推送的纯文本消息。"""
     status = "成功" if record["status"] == "success" else "失败"
@@ -351,10 +360,11 @@ class CronChannel(ChannelAdapter):
         request_id = f"req_{uuid.uuid4().hex[:12]}"
         result_box: Dict[str, Any] = {}
         error_box: Dict[str, str] = {}
+        description = _CRON_AGENT_BUDGET_PREFIX + task["description"]
 
         def _worker():
             try:
-                result_box["result"] = runtime.orchestrator.process_request(task["description"], request_id)
+                result_box["result"] = runtime.orchestrator.process_request(description, request_id)
             except Exception as e:
                 error_box["error"] = f"{type(e).__name__}: {e}"
 

@@ -78,6 +78,7 @@ async function loadConfig() {
     document.getElementById('llmLogFile').value = llm.log_file || 'llm_engine.log';
     document.getElementById('llmMaxInputTokens').value = llm.max_input_tokens || 32768;
     document.getElementById('llmMaxGraphUpdates').value = llm.max_graph_updates || 5;
+    document.getElementById('llmMaxNodeIterations').value = llm.max_node_iterations || 3;
     llmExtraConfig = {
         planning_max_ask_rounds: llm.planning_max_ask_rounds || 5,
     };
@@ -158,6 +159,7 @@ function getLLMConfig() {
         log_file: document.getElementById('llmLogFile').value,
         max_input_tokens: parseInt(document.getElementById('llmMaxInputTokens').value) || 32768,
         max_graph_updates: parseInt(document.getElementById('llmMaxGraphUpdates').value) || 5,
+        max_node_iterations: parseInt(document.getElementById('llmMaxNodeIterations').value) || 3,
         planning_max_ask_rounds: llmExtraConfig.planning_max_ask_rounds || 5,
         graph: {
             planning: {

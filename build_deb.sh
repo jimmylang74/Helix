@@ -86,43 +86,10 @@ for log_file in debugout.log llm_engine.log llm_engine_cron.log llm_engine_wecha
     ln -s "${LOG_DIR}/${log_file}" "${APP_STAGE}/${log_file}"
 done
 
-# Package a deliberately minimal template config. Machine-specific endpoints,
-# API keys, and external MCP servers from the development checkout are not shipped.
-# Helix.json is the template; runtime uses Helix.run.json (created on first start).
-cat > "${APP_STAGE}/Helix.json" <<'JSON'
-{
-  "server": {
-    "rpc_port": 11555,
-    "admin_port": 11556,
-    "host": "0.0.0.0",
-    "debug": false,
-    "language": "zh-CN",
-    "node_parallel_count": 1,
-    "output_dir": "output",
-    "log_file": "debugout.log",
-    "proxy": "",
-    "tiktoken_cache_dir": "tiktoken_cache"
-  },
-  "llm": {
-    "provider": "ollama_native",
-    "model": "qwen2.5:7b",
-    "endpoint": "http://localhost:11434",
-    "api_key": "",
-    "verbose": true,
-    "stream": true,
-    "log_file": "llm_engine.log",
-    "max_input_tokens": 32768,
-    "max_graph_updates": 5,
-    "planning_max_ask_rounds": 5
-  },
-  "mcp": {
-    "reconnect_interval": 10
-  },
-  "mcp_servers": {},
-  "intents": {},
-  "plugins": {}
-}
-JSON
+# Ship the project template config as-is. All API key fields in Helix.json are
+# intentionally empty; runtime uses Helix.run.json (created from this template
+# on first start).
+cp "${SCRIPT_DIR}/Helix.json" "${APP_STAGE}/Helix.json"
 
 # weather_mcp.py still uses mcp.server.fastmcp, which was renamed in mcp 2.x.
 # The source requirements say mcp>=1.26, so constrain the packaged instance

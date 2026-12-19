@@ -31,6 +31,13 @@ cron 定时任务等不注册 ask_user 的通道自动裁剪全部提问内容�
 DOMAIN_SECTIONS，auto 模式拼接各可用意图配置的 planning_prompt 指引段）。
 规划与节点执行提示词均通过 {available_tools} 占位符注入可用工具列表段
 （由 format_tools_section 生成；节点执行段标题见 NODE_TOOLS_HEADING）。
+
+当前日期时间经 {datetime_section} 占位符注入（host 侧 context_injections
+透传，见 modules/host/helix_profile.py format_datetime_now）：规划阶段
+附带相对时间基准规则（build_planning_datetime_section），节点执行/总结
+阶段为纯数据段（build_datetime_section）；datetime_text 为空时整段省略，
+提示词回退为无日期基准的原行为。Thinking 意图的规划提示词走专用组装
+（thinking_prompts.build_thinking_planning_system_prompt），不经过本文件。
 """
 
 import json
@@ -196,6 +203,7 @@ SYSTEM_PROMPT_TASK_PLANNING = """# AI Agent Orchestrator — Task Planning Engin
 
 {planning_guidelines}
 
+{datetime_section}
 ## 任务分解原则
 - 每个节点有**单一且明确的目标**
 - 节点粒度适中：一个节点 = 一组可以批量调用的工具
@@ -302,6 +310,7 @@ SYSTEM_PROMPT_NODE_GENERIC = """# Generic Node Execution Agent
 
 你是通用任务处理 Agent。当前正在执行任务图中的一个节点。
 
+{datetime_section}
 ## 你的工作方式
 1. 根据当前节点的任务描述，使用合适的工具获取信息或完成任务
 2. 一次尽可能多地返回需要调用的工具列表，系统会批量执行
@@ -313,6 +322,11 @@ SYSTEM_PROMPT_NODE_GENERIC = """# Generic Node Execution Agent
 ## 工具使用规范
 - 涉及文件读写、代码执行等一般性任务时，使用对应的文件/Shell 工具
 - 工具调用可以一次返回多个，系统会并行执行
+
+## 时效性核查（硬性）
+- 新闻/资讯类检索结果必须核查时效：对照"当前日期时间"（未提供时以检索结果中最新的发布时间为参照），事件或发布日期明显早于当前日期（超过 7 天）即为旧闻，不得作为"今日/最新"结果交付。
+- 发现旧闻时，改用含具体日期的查询词重搜一次（计入检索预算）；重搜仍无当日结果时，要点中如实标注"旧闻（日期）"或"未获取到当日结果"，禁止将旧闻包装为当日新闻。
+- 节点总结的每条要点必须保留完整日期（含年份），禁止剥离年份。
 
 ## 搜索与迭代预算（硬性）
 - 本节点累计最多 6 次检索/抓取工具调用、最多 2 轮工具调用；到达任一上限必须立即 node_complete=true。
@@ -331,6 +345,7 @@ SYSTEM_PROMPT_NODE_DEFAULT = """# AI Agent Node Execution
 
 你是 AI Agent。当前正在执行任务图中的一个节点。
 
+{datetime_section}
 根据节点描述使用合适的工具完成任务。
 一次可以返回多个工具调用，系统会批量执行。
 只输出一个合法 JSON 对象：禁止 markdown 代码块；字符串内的双引号必须转义为 \\"。
@@ -448,6 +463,7 @@ SYSTEM_PROMPT_FINALIZER_GENERIC = """# AI Agent — Task Finalizer
 
 你是 AI Agent 总结分析专家。你的任务是将所有节点的执行结果汇总为用户可以直接使用的最终答案。
 
+{datetime_section}
 - 通用任务：输出完整的研究报告或处理结果
 """
 
@@ -455,6 +471,8 @@ SYSTEM_PROMPT_FINALIZER_GENERIC = """# AI Agent — Task Finalizer
 SYSTEM_PROMPT_FINALIZER = """# AI Agent — Task Finalizer
 
 你是 AI Agent 总结分析专家。你的任务是将所有节点的执行结果汇总为用户可以直接使用的最终答案。
+
+{datetime_section}
 """
 
 SYSTEM_PROMPTS_FINALIZER = {
@@ -476,6 +494,7 @@ USER_PROMPT_FINALIZER = """# Final Summary
 3. 如果有生成的文件，说明文件位置和内容
 4. `final_answer` 只汇总已确认要点，按主题分点，每点一行 + 来源；不超过 1500 字
 5. 禁止重复粘贴节点全文；节点中已标注“来源受限”的内容不得升格为确定结论
+6. 新闻/资讯类汇总必须逐条保留完整日期（含年份），禁止剥离节点结果中的年份标注；对照 system prompt 的“当前日期时间”核查时效——日期明显早于当前日期（超过 7 天）的条目必须标注“旧闻（日期）”并在说明中提示时效性风险，禁止将旧闻表述为当日新闻；未提供“当前日期时间”时，至少保证每条日期完整（含年份）以便用户自行判断时效
 
 ## 文件声明（generated_files）— 必须如实申报
 若本次任务产生或写入了任何文件（output/ 下的报告、代码、图片、PPT、脚本等），
@@ -560,10 +579,61 @@ def _resolve_node_ask_rules(prompt: str, include_ask: bool) -> str:
     return cleaned.replace("{ask_user_rules}", "")
 
 
+# ── 当前日期时间注入段 ────────────────────────────────────────────
+# host 侧经 context_injections["datetime"] 透传预渲染的日期时间文本
+# （modules/host/helix_profile.py format_datetime_now），编排器在规划/
+# 节点执行/总结三个阶段注入，使 LLM 始终有"今日"基准，无需猜测当前日期。
+
+# 规划阶段日期段附带的相对时间基准规则：防止 LLM 在搜索词中凭空猜测
+# 年份（真实故障：规划器构造"今日国内社会热点新闻 2024"导致检索回
+# 2024 年 12 月旧闻）
+PLANNING_RELATIVE_TIME_RULE = (
+    "涉及“今天/今日/最近/最新/当下”等相对时间的任务，一律以上述日期时间"
+    "为唯一基准：构造搜索词或工具参数需要具体日期时直接使用该日期，"
+    "禁止凭空猜测年份或月份。"
+)
+
+
+def build_datetime_section(datetime_text: str) -> str:
+    """构建"## 当前日期时间"纯数据段；datetime_text 为空时返回空串（整段省略）。
+
+    末尾保留换行，使占位符替换后与后续标题/正文之间有空行分隔。
+    """
+    text = (datetime_text or "").strip()
+    if not text:
+        return ""
+    return f"## 当前日期时间\n{text}\n"
+
+
+def build_planning_datetime_section(datetime_text: str) -> str:
+    """规划阶段日期段：纯数据段 + 相对时间基准规则；未提供时返回空串。"""
+    section = build_datetime_section(datetime_text)
+    if not section:
+        return ""
+    # section 末尾已带换行，补一个空行后接规则
+    return f"{section}\n{PLANNING_RELATIVE_TIME_RULE}\n"
+
+
+def _inject_datetime_section(prompt: str, datetime_text: str) -> str:
+    """把日期时间段注入提示词（节点执行 / 总结阶段用）。
+
+    模板含 {datetime_section} 占位符时原位替换（未提供日期时替换为空串，
+    整段干净省略）；自定义提示词无占位符时在末尾追加，保证自定义模板
+    也能拿到日期基准。占位符在所有路径下都被清除，不会泄漏进提示词。
+    """
+    section = build_datetime_section(datetime_text)
+    if "{datetime_section}" in prompt:
+        return prompt.replace("{datetime_section}", section)
+    if section:
+        return f"{prompt}\n\n{section}"
+    return prompt
+
+
 def get_node_system_prompt(
     intent_type: str,
     intents_cfg: Optional[dict] = None,
     tools: Optional[List[ToolDefinition]] = None,
+    datetime_text: str = "",
 ) -> str:
     """根据 intent 获取对应的节点执行 system prompt（含可用工具列表段）。
 
@@ -574,6 +644,10 @@ def get_node_system_prompt(
     可用工具列表经 {available_tools} 占位符注入（tools 为 None 时不注入）；
     自定义 node_prompt 未含该占位符时在末尾追加 tools 段，保证自定义
     提示词仍能拿到工具列表。
+
+    当前日期时间经 datetime_text 注入（{datetime_section} 占位符替换，
+    自定义 node_prompt 无占位符时末尾追加；为空时整段省略，见
+    _inject_datetime_section）。
     """
     configured = ""
     if intents_cfg:
@@ -581,6 +655,7 @@ def get_node_system_prompt(
         configured = (cfg.get("node_prompt") or "").strip()
     raw = configured or SYSTEM_PROMPTS_NODE.get(intent_type, SYSTEM_PROMPT_NODE_DEFAULT)
     prompt = _resolve_node_ask_rules(raw, has_ask_user_tool(tools))
+    prompt = _inject_datetime_section(prompt, datetime_text)
     tools_section = (
         format_tools_section(tools, heading=NODE_TOOLS_HEADING)
         if tools is not None
@@ -596,20 +671,26 @@ def get_node_system_prompt(
 def get_finalizer_system_prompt(
     intent_type: str,
     intents_cfg: Optional[dict] = None,
+    datetime_text: str = "",
 ) -> str:
     """根据 intent 获取对应的总结（finalizer）system prompt。
 
     intents_cfg 为 Helix.json 的 intents.* 配置；若某意图配置了非空的
     finalizer_prompt 字段则优先使用（支持用户自定义意图的总结提示词），
     否则回退内置注册表 SYSTEM_PROMPTS_FINALIZER，最后兜底 SYSTEM_PROMPT_FINALIZER。
+
+    当前日期时间经 datetime_text 注入（{datetime_section} 占位符替换，
+    自定义 finalizer_prompt 无占位符时末尾追加；为空时整段省略，见
+    _inject_datetime_section）。
     """
     configured = ""
     if intents_cfg:
         cfg = intents_cfg.get(intent_type) or {}
         configured = (cfg.get("finalizer_prompt") or "").strip()
-    return configured or SYSTEM_PROMPTS_FINALIZER.get(
+    prompt = configured or SYSTEM_PROMPTS_FINALIZER.get(
         intent_type, SYSTEM_PROMPT_FINALIZER
     )
+    return _inject_datetime_section(prompt, datetime_text)
 
 
 # ── 规划提示词动态构建 ──────────────────────────────────────────
@@ -733,10 +814,13 @@ def build_system_prompt_task_planning(
     intents_cfg: dict,
     forced_intent: str = "",
     tools: Optional[List[ToolDefinition]] = None,
+    datetime_text: str = "",
 ) -> str:
     """构建任务规划阶段 system prompt（仅做占位符替换，不做字符串拼接）。
 
     模板 SYSTEM_PROMPT_TASK_PLANNING 的占位符依次替换：
+    - {datetime_section}：当前日期时间段（规划阶段附带相对时间基准规则，
+      由 build_planning_datetime_section 生成；datetime_text 为空时整段省略）
     - {planning_ask_section}：规划提问整段（工具表含 ask_user 时注入，
       否则整段裁剪 —— cron 等无提问通道使用）
     - {planning_guidelines}：核心工作编号列表
@@ -752,9 +836,13 @@ def build_system_prompt_task_planning(
           未配置则回退内置 DOMAIN_SECTIONS
         - auto: 注入意图分类说明、可用意图列表，以及全部可用意图的
           配置 planning_prompt 指引段
+    datetime_text: host 侧预渲染的当前日期时间文本（context_injections["datetime"]）；
+        为空时不注入日期段（无日期基准的原行为）
     """
     include_ask = has_ask_user_tool(tools)
     return SYSTEM_PROMPT_TASK_PLANNING.replace(
+        "{datetime_section}", build_planning_datetime_section(datetime_text)
+    ).replace(
         "{planning_ask_section}", PLANNING_ASK_SECTION if include_ask else ""
     ).replace(
         "{planning_guidelines}", build_planning_guidelines(intents_cfg, forced_intent)

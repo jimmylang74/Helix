@@ -1,17 +1,18 @@
 """
-Helix Profile — Thinking 内省智能体的画像与固定注入上下文（host 侧）。
+Helix Profile — 智能体画像与固定注入上下文（host 侧）。
 
-Thinking 规划提示词需要三份固定上下文：Helix.md 智能体画像、当前日期时间、
-默认地点。HelixCore 保持零 host 依赖，因此本模块负责把它们**预渲染为纯文本
-字符串**，组装成 process_request(context_injections=...) 的字典，由编排器
-透传到 build_thinking_planning_system_prompt 的相应占位符。
+编排器三个阶段（规划/节点执行/总结）需要当前日期时间建立"今日"基准
+（防止 LLM 猜测日期导致检索旧闻），Thinking 规划提示词还需要 Helix.md
+智能体画像与默认地点。HelixCore 保持零 host 依赖，因此本模块负责把它们
+**预渲染为纯文本字符串**，组装成 process_request(context_injections=...)
+的字典，由编排器透传到对应提示词模板的相应占位符。
 
 - load_agent_profile(): 读取 <PROJECT_ROOT>/Helix.md 全文（mtime 缓存，
   文件修改后自动重新加载；缺失/读取失败时优雅降级返回空串，不抛异常）
 - format_datetime_now(): 当前日期时间（默认 UTC+8，配置
   thinking.timezone_offset 可调；格式与 GetCurrentDateTimeTool 一致）
 - format_location(): 默认地点（配置 default_location.city，中文 + 拼音）
-- build_injections(): 组合以上三者，供 RPC 路由 / 未来 Thinking Channel 使用
+- build_injections(): 组合以上三者，供 RPC 路由 / 各通道使用
 """
 
 import os
@@ -105,10 +106,13 @@ def format_location() -> str:
 
 
 def build_injections() -> Dict[str, str]:
-    """组合 Thinking 意图的固定注入上下文（Helix.md 画像 + 日期时间 + 地点）。
+    """组合固定注入上下文（Helix.md 画像 + 日期时间 + 地点）。
 
-    返回值直接作为 process_request(context_injections=...) 传入；编排器仅
-    透传这些纯文本到 Thinking 规划提示词模板的相应占位符。
+    返回值直接作为 process_request(context_injections=...) 传入：
+    - datetime 对所有意图生效（规划/节点执行/总结三阶段注入"当前日期时间"，
+      供 LLM 建立"今日"基准并核查新闻时效）；
+    - agent_profile / location 仅 Thinking 规划提示词使用。
+    所有通道入口（RPC 路由 / cron / wechat / thinking）统一调用本函数。
     """
     return {
         "agent_profile": load_agent_profile(),

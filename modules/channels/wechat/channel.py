@@ -25,6 +25,7 @@ from modules.channels.store import (
     save_message,
 )
 from modules.events import EventBase
+from modules.host.helix_profile import build_injections
 from modules.channels.wechat.authenticator import WeChatAuthenticator
 from modules.channels.wechat.ilink_client import (
     ILinkBotsClient,
@@ -415,7 +416,9 @@ class WeChatChannel(ChannelAdapter):
         self._request_sender[request_id] = sender_id
         self._active_by_sender[sender_id] = request_id
         try:
-            result = self.runtime.orchestrator.process_request(content, request_id)
+            result = self.runtime.orchestrator.process_request(
+                content, request_id, context_injections=build_injections()
+            )
             final = result.get("final_result") or ""
             error = result.get("error")
             reply = final if final else (f"处理失败: {error}" if error else "")

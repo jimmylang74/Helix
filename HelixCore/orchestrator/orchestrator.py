@@ -547,13 +547,16 @@ class AgentOrchestrator:
         intents_cfg = self._intent_provider.get_registered_intents()
 
         forced_intent = state.get("forced_intent", "auto")
+        # host 侧预渲染的上下文注入（process_request 经 context_injections 透传）：
+        # Thinking 规划使用画像/日期时间/地点，其余意图仅使用日期时间
+        injections = state.get("context_injections") or {}
+        datetime_text = injections.get("datetime", "")
         if forced_intent == THINKING_INTENT_ID:
             # Thinking 固定内部意图：专用规划提示词（被动接收·事件驱动）；
             # 画像/日期时间/地点由 host 侧预渲染后经 context_injections 注入
-            injections = state.get("context_injections") or {}
             system_prompt = build_thinking_planning_system_prompt(
                 agent_profile=injections.get("agent_profile", ""),
-                datetime_text=injections.get("datetime", ""),
+                datetime_text=datetime_text,
                 location_text=injections.get("location", ""),
                 tools=tool_definitions,
             )
@@ -563,13 +566,14 @@ class AgentOrchestrator:
         elif forced_intent != "auto":
             # 已知 intent，直接用对应 system prompt 规划
             system_prompt = self._get_system_prompt(
-                forced_intent, intents_cfg, tool_definitions
+                forced_intent, intents_cfg, tool_definitions,
+                datetime_text=datetime_text,
             )
             self._log.agent_to_llm(f"Forced intent={forced_intent}, planning task graph...")
         else:
             # 规划 system prompt 内含 JSON 示例的裸花括号，不能用 .format()，用占位符替换
             system_prompt = build_system_prompt_task_planning(
-                intents_cfg, tools=tool_definitions
+                intents_cfg, tools=tool_definitions, datetime_text=datetime_text,
             )
             self._log.agent_to_llm("Sending request to LLM for task planning...")
 
@@ -800,8 +804,10 @@ class AgentOrchestrator:
         intents_cfg = self._intent_provider.get_registered_intents()
         # 可用工具列表由 get_node_system_prompt 注入 {available_tools} 占位符，
         # 已包含在 system_prompt 内，预算检查直接按 system_prompt 计算。
+        # 当前日期时间经 context_injections 注入，供节点做时效性核查。
         system_prompt = get_node_system_prompt(
-            state["intent_type"], intents_cfg, tools=tool_definitions
+            state["intent_type"], intents_cfg, tools=tool_definitions,
+            datetime_text=(state.get("context_injections") or {}).get("datetime", ""),
         )
         execution_sampling = self._config.get_graph_sampling("execution")
         max_iterations = max(1, int(self._config.max_node_iterations))
@@ -1107,7 +1113,8 @@ class AgentOrchestrator:
 
         intents_cfg = self._intent_provider.get_registered_intents()
         finalizer_system_prompt = get_finalizer_system_prompt(
-            state.get("intent_type", ""), intents_cfg
+            state.get("intent_type", ""), intents_cfg,
+            datetime_text=(state.get("context_injections") or {}).get("datetime", ""),
         )
 
         if not self._check_token_budget(
@@ -1179,10 +1186,12 @@ class AgentOrchestrator:
         intent_type: str,
         intents_cfg: dict,
         tools: Optional[List[ToolDefinition]] = None,
+        datetime_text: str = "",
     ) -> str:
         """构建强制指定意图时的规划 system prompt（动态意图列表 + 领域指引）。"""
         return build_system_prompt_task_planning(
-            intents_cfg, forced_intent=intent_type, tools=tools
+            intents_cfg, forced_intent=intent_type, tools=tools,
+            datetime_text=datetime_text,
         )
 
     def _build_tool_definitions(self) -> List[ToolDefinition]:

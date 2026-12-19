@@ -31,6 +31,7 @@ from modules.channels.cron import store
 from modules.channels.cron.scheduler import get_scheduler
 from modules.config.config_manager import ConfigManager
 from modules.events.base import EventBase
+from modules.host.helix_profile import build_injections
 from modules.utils.logger import log_debug, log_error, log_info, log_tool_call, log_warning
 
 
@@ -364,7 +365,9 @@ class CronChannel(ChannelAdapter):
 
         def _worker():
             try:
-                result_box["result"] = runtime.orchestrator.process_request(description, request_id)
+                result_box["result"] = runtime.orchestrator.process_request(
+                    description, request_id, context_injections=build_injections()
+                )
             except Exception as e:
                 error_box["error"] = f"{type(e).__name__}: {e}"
 

@@ -41,8 +41,8 @@ from modules.events.source_registry import get_source_registry
 _channel_manager: Any = None
 
 # 固定内部意图白名单：不在 Helix.run.json intents.* 中注册，仅可经 intent 参数
-# 显式指定（generic 为固定兜底；thinking 为内省意图，需经 build_injections
-# 注入画像/日期时间/地点上下文）
+# 显式指定（generic 为固定兜底；thinking 为内省意图，其规划提示词额外使用
+# build_injections 的画像/地点上下文；日期时间注入对所有意图生效）
 FIXED_FORCED_INTENTS = {GENERIC_INTENT_ID, THINKING_INTENT_ID}
 
 
@@ -180,11 +180,9 @@ def _agent_router(params):
         created_at = datetime.now().isoformat(timespec="seconds")
         result = None
         try:
-            context_injections = (
-                build_injections()
-                if forced_intent == THINKING_INTENT_ID
-                else None
-            )
+            # 所有意图统一注入上下文（当前日期时间对所有意图生效；
+            # Thinking 规划额外使用画像/地点）
+            context_injections = build_injections()
             result = _web_runtime().orchestrator.process_request(
                 user_request,
                 request_id,

@@ -63,12 +63,16 @@ _log_file_error_reported = False
 
 
 def _log(message: str) -> None:
-    """Diagnostics to stderr and a log file (never pollute the MCP stdout channel)."""
+    """Diagnostics to the log file only (never pollute the MCP stdout channel).
+
+    stderr is deliberately NOT written here: when this proxy is spawned with
+    stderr=PIPE and the parent never drains it, the ~4KB pipe buffer fills
+    after a few hundred lines and every further stderr write blocks forever
+    (this froze the server every ~10 min under the 10s health-check pings).
+    """
     global _log_file_error_reported
     ts = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime())
     line = f"[{ts}] {message}"
-    sys.stderr.write(line + "\n")
-    sys.stderr.flush()
 
     log_path = WEBSEARCH_LOG_FILE
     if not log_path:
@@ -443,6 +447,17 @@ def process_message(msg: dict[str, Any]) -> list[dict[str, Any]]:
     """Process a single JSON-RPC message from stdin, returning responses to write."""
     req_id = msg.get("id")
     method = msg.get("method")
+
+    # Answer protocol-level pings locally instead of forwarding them to the
+    # remote provider: a health check must not depend on provider latency or
+    # availability, and must not consume provider requests. Any JSON-RPC
+    # reply proves this proxy process is alive.
+    if method == "ping":
+        _log(f"[websearch] recv ping id={req_id} (answered locally, not forwarded)")
+        if req_id is None:
+            return []
+        return [{"jsonrpc": "2.0", "id": req_id, "result": {}}]
+
     if method == "tools/call":
         params = msg.get("params") or {}
         _log(

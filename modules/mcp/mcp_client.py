@@ -597,7 +597,12 @@ class MCPClient:
                 [command] + args,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                # DEVNULL, not PIPE: nothing drains a stderr pipe, so a chatty
+                # server blocks forever on its first write once the ~4KB pipe
+                # buffer fills (this froze the websearch proxy every ~10 min
+                # under the 10s health-check pings). Servers that need stderr
+                # diagnostics should log to their own file instead.
+                stderr=subprocess.DEVNULL,
                 env=proc_env,
                 text=True,
                 bufsize=1,  # Line-buffered

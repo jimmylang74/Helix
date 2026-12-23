@@ -349,17 +349,24 @@ class MCPRegistry:
         Call a tool by name across all connected MCP servers.
         Returns the first successful result.
         """
+        # Snapshot candidate clients under the lock, then release it before
+        # the remote call: a tools/call can block for minutes, and holding
+        # _clients_lock that long stalls the reconnect monitor (its
+        # health-check pass needs the same lock) and any concurrent tool
+        # registration/reload.
+        candidates: list[tuple[str, MCPClient]] = []
         with self._clients_lock:
             for name, client in self._clients.items():
                 if not client.is_connected():
                     continue
-                for tool in client.get_tools():
-                    if tool.name == tool_name:
-                        try:
-                            return client.call_tool(tool_name, arguments)
-                        except Exception as e:
-                            log_error(f"MCP: tool '{tool_name}' on '{name}' failed: {e}")
-                            continue
+                if any(tool.name == tool_name for tool in client.get_tools()):
+                    candidates.append((name, client))
+        for name, client in candidates:
+            try:
+                return client.call_tool(tool_name, arguments)
+            except Exception as e:
+                log_error(f"MCP: tool '{tool_name}' on '{name}' failed: {e}")
+                continue
         raise MCPToolNotFoundError(f"Tool '{tool_name}' not found or all calls failed")
 
 
